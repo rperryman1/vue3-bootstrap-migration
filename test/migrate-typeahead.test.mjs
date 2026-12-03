@@ -1,4 +1,4 @@
-import { describe, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,6 +6,15 @@ import path from 'node:path';
 import { compile } from '@vue/compiler-dom';
 import { migrateSource, detectNames, run } from '../migrate-typeahead.mjs';
 
+// Temporary projects, removed when the file's tests finish.
+const tempDirs = [];
+const tempDir = prefix => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+
+  return dir;
+};
+after(() => tempDirs.forEach(dir => fs.rmSync(dir, { recursive: true, force: true })));
 
 // The migrated template must be valid for the Vue 3 compiler.
 const compileErrors = template => {
@@ -366,7 +375,7 @@ export default { methods: { reset () { this.$refs.box.inputValue = '' } } }
 
 describe('CLI', () => {
   const tempProject = files => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'migrate-typeahead-'));
+    const dir = tempDir('migrate-typeahead-');
     Object.entries(files).forEach(([name, text]) => fs.writeFileSync(path.join(dir, name), text));
 
     return dir;

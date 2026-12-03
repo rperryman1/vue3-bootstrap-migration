@@ -6,6 +6,8 @@
     "test": "node --test"
   },
   "devDependencies": {
-    "@vue/compiler-dom": "^3.5.13"
+    "@vue/compiler-dom": "^3.5.13",
+    "sass": "^1.108.2",
+    "sass-migrator": "^2.7.0"
   }
 }

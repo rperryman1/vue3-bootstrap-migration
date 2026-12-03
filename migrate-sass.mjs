@@ -8,11 +8,15 @@
  *   node migrate-sass.mjs --imports --write <dir> [-- <args>]  @import → @use, applied in place
  *
  * Color functions (color-functions deprecation): the global color functions Dart Sass deprecated
- * become their sass:color equivalents, which give the same results, and @use "sass:color" is added to
- * each file or <style> block that needs it.
+ * become sass:color calls that give the same CSS, and @use "sass:color" (and "sass:math" when needed)
+ * is added to each file or <style> block that needs it.
  *
- *   darken($c, 10%)           →  color.adjust($c, $lightness: -10%)      also lighten()
- *   desaturate($c, 10%)       →  color.adjust($c, $saturation: -10%)     also saturate($c, …)
+ *   darken($c, 10%)           →  color.to-gamut(color.adjust($c, $lightness: -10%), $method: clip)
+ *                                also lighten(). darken() stopped at black and lighten() at white;
+ *                                color.adjust() doesn't, and to-gamut() brings the color back.
+ *   desaturate($c, 10%)       →  color.change($c, $saturation: math.clamp(0%,
+ *                                  color.channel($c, "saturation", $space: hsl) - 10%, 100%))
+ *                                also saturate($c, …), which stopped at 0% and 100% too
  *   adjust-hue($c, 30deg)     →  color.adjust($c, $hue: 30deg)
  *   transparentize($c, .2)    →  color.adjust($c, $alpha: -.2)           also fade-out(), opacify(), fade-in()
  *   red($c)                   →  color.channel($c, "red", $space: rgb)   also green(), blue(), hue(),
@@ -41,8 +45,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', 'out']);
 const EXTENSIONS = new Set(['.scss', '.sass', '.vue']);
 
-// Functions that become color.adjust(): the channel each one changes, which way, and the unit a plain
-// number gets ('%': unitless amounts were percentages; '': a number from 0 to 1; null: kept as written).
+// The adjusting functions: the channel each one changes, which way, and the unit a plain number gets
+// ('%': unitless amounts were percentages; '': a number from 0 to 1; null: kept as written).
 const ADJUSTERS = {
   darken: { channel: 'lightness', sign: -1, unit: '%' },
   lighten: { channel: 'lightness', sign: 1, unit: '%' },
@@ -344,15 +348,18 @@ function bindArgs(rawArgs, params) {
 }
 
 /**
- * Converts one call. `name` is canonical. Returns { text } with the new call, { problem } when it has
- * to be done by hand, or { keep: true } when it isn't the Sass function at all.
+ * Converts one call. `name` is canonical. Returns { text } with the new call (and math: true when it
+ * uses sass:math), { problem } when it has to be done by hand, or { keep: true } when it isn't the Sass
+ * function at all.
  */
-function convertCall(name, rawArgs, prefix) {
+function convertCall(name, rawArgs, prefix, mathPrefix = 'math.') {
   if (GETTERS[name]) {
     const bound = bindArgs(rawArgs, ['color']);
     if (bound.problem) return bound;
+    const channel = `${prefix}channel(${bound.values.color}, "${name}", $space: ${GETTERS[name]})`;
 
-    return { text: `${prefix}channel(${bound.values.color}, "${name}", $space: ${GETTERS[name]})` };
+    // red(), green() and blue() rounded to a whole number: red(mix(#fff, #000, 33%)) was 84, not 84.15.
+    return GETTERS[name] === 'rgb' ? { text: `${mathPrefix}round(${channel})`, math: true } : { text: channel };
   }
 
   // saturate() with one argument is the CSS filter function, which Sass passes through.
@@ -368,10 +375,27 @@ function convertCall(name, rawArgs, prefix) {
     return { problem: `the amount is a percentage, but ${name}() takes a number from 0 to 1 and color.adjust() reads $alpha: 50% as 0.5. Write it as a number from 0 to 1` };
   }
 
+  // darken(), lighten(), saturate() and desaturate() kept lightness and saturation between 0% and 100%,
+  // and color.adjust() doesn't: darken(#333, 30%) was black, but color.adjust() gives lightness -10%.
+  // Out-of-range lightness is always outside the RGB gamut and clipping it gives black or white, the
+  // same color, so to-gamut() is enough there. Out-of-range saturation clips to a different color, so
+  // the saturation is clamped instead.
+  if (fn.channel === 'lightness') {
+    return { text: `${prefix}to-gamut(${prefix}adjust(${color}, $lightness: ${value}), $method: clip)` };
+  }
+  if (fn.channel === 'saturation') {
+    const negative = value.startsWith('-');
+    let offset = negative ? value.slice(1) : value;
+    if (!NUMBER.test(offset) && !/^(?:[\w-]+\.)?\$[\w-]+$/.test(offset) && !isWrapped(offset)) offset = `(${offset})`;
+    const current = `${prefix}channel(${color}, "saturation", $space: hsl)`;
+
+    return { text: `${prefix}change(${color}, $saturation: ${mathPrefix}clamp(0%, ${current} ${negative ? '-' : '+'} ${offset}, 100%))`, math: true };
+  }
+
   return { text: `${prefix}adjust(${color}, $${fn.channel}: ${value})` };
 }
 
-// ─── @use "sass:color" ───────────────────────────────────────────────────────
+// ─── @use "sass:color" and "sass:math" ───────────────────────────────────────
 
 const defaultNamespace = url => url.replace(/^sass:/, '').split('/').pop().replace(/\.(?:scss|sass|css)$/, '');
 
@@ -387,10 +411,10 @@ function usedModules(text, mask) {
 }
 
 /**
- * Where to add a @use rule: after the @charset / @use / @forward rules at the top, or else just before
+ * Where to add @use rules: after the @charset / @use / @forward rules at the top, or else just before
  * the first other statement. Sass requires @use to come before everything except those and comments.
  */
-function useInsertion(text, indented, rule, prefix) {
+function useInsertion(text, indented, rules, prefix) {
   const mask = maskSass(text, indented);
   const n = mask.length;
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
@@ -420,18 +444,20 @@ function useInsertion(text, indented, rule, prefix) {
     lastEnd = i;
   }
 
+  const lines = indent => rules.map(rule => indent + rule + eol).join('');
   if (lastEnd >= 0) {
     const indent = indentAt(first);
-    // A converted call in a `@use ... with (...)` needs sass:color loaded above it.
-    if (mask.slice(0, lastEnd).includes(`${prefix}adjust(`)) return { at: lineStart(first), text: indent + rule + eol };
+    // A converted call in a `@use ... with (...)` needs the modules loaded above it.
+    const calls = new RegExp(`(?<![\\w.$-])${prefix.replace('.', '\\.')}(?:adjust|change|channel|to-gamut)\\(`);
+    if (calls.test(mask.slice(0, lastEnd))) return { at: lineStart(first), text: lines(indent) };
     const nl = mask.indexOf('\n', lastEnd);
-    if (nl < 0) return { at: n, text: eol + indent + rule };
-    if (mask.slice(lastEnd, nl).trim()) return { at: lastEnd, text: ` ${rule}` };
+    if (nl < 0) return { at: n, text: rules.map(rule => eol + indent + rule).join('') };
+    if (mask.slice(lastEnd, nl).trim()) return { at: lastEnd, text: rules.map(rule => ` ${rule}`).join('') };
 
-    return { at: nl + 1, text: indent + rule + eol };
+    return { at: nl + 1, text: lines(indent) };
   }
 
-  return { at: lineStart(i), text: indentAt(i) + rule + eol + eol };
+  return { at: lineStart(i), text: lines(indentAt(i)) + eol };
 }
 
 // ─── Migration ───────────────────────────────────────────────────────────────
@@ -459,6 +485,11 @@ function migrateSass(source, { indented = false, line = 1, skip = new Set() } = 
   if (existing) namespace = existing.ns === '*' ? '' : existing.ns;
   else if (uses.some(use => use.ns === 'color')) namespace = 'sass-color';
   const prefix = namespace ? `${namespace}.` : '';
+  const existingMath = uses.find(use => use.url === 'sass:math');
+  let mathNamespace = 'math';
+  if (existingMath) mathNamespace = existingMath.ns === '*' ? '' : existingMath.ns;
+  else if (namespace === 'math' || uses.some(use => use.ns === 'math')) mathNamespace = 'sass-math';
+  const mathPrefix = mathNamespace ? `${mathNamespace}.` : '';
 
   const calls = [];
   for (const m of mask.matchAll(CALL)) {
@@ -481,6 +512,7 @@ function migrateSass(source, { indented = false, line = 1, skip = new Set() } = 
   // positions of earlier calls stay valid.
   let output = source;
   let converted = 0;
+  let usesMath = false;
   for (const call of calls.reverse()) {
     const original = readArgs(source, call.open);
     const current = readArgs(output, call.open);
@@ -489,7 +521,7 @@ function migrateSass(source, { indented = false, line = 1, skip = new Set() } = 
       reviews.push({ line: at(call.start), pos: call.start, rule: call.written, message: `${short(source.slice(call.start, call.start + 60))}: couldn't find the end of the call` });
       continue;
     }
-    const result = convertCall(call.name, current.args, prefix);
+    const result = convertCall(call.name, current.args, prefix, mathPrefix);
     if (result.keep) continue;
     if (result.problem) {
       reviews.push({ line: at(call.start), pos: call.start, rule: call.written, message: `${short(from)}: ${result.problem}` });
@@ -498,15 +530,19 @@ function migrateSass(source, { indented = false, line = 1, skip = new Set() } = 
     output = output.slice(0, call.start) + result.text + output.slice(current.end);
     fixes.push({ line: at(call.start), pos: call.start, rule: call.written, from, to: result.text });
     converted++;
+    if (result.math) usesMath = true;
   }
 
-  if (converted && !existing) {
-    const quote = /@(?:use|import)\s+'/.test(source) && !/@(?:use|import)\s+"/.test(source) ? "'" : '"';
-    const rule = `@use ${quote}sass:color${quote}${namespace === 'color' ? '' : ` as ${namespace}`}${indented ? '' : ';'}`;
-    const insert = useInsertion(output, indented, rule, prefix);
+  const quote = /@(?:use|import)\s+'/.test(source) && !/@(?:use|import)\s+"/.test(source) ? "'" : '"';
+  const useRule = (module, ns) => `@use ${quote}sass:${module}${quote}${ns === module ? '' : ` as ${ns || '*'}`}${indented ? '' : ';'}`;
+  const rules = [];
+  if (converted && !existing) rules.push(useRule('color', namespace));
+  if (usesMath && !existingMath) rules.push(useRule('math', mathNamespace));
+  if (rules.length) {
+    const insert = useInsertion(output, indented, rules, prefix);
     const insertLine = line + lineIndex(output)(insert.at) - 1;
     output = output.slice(0, insert.at) + insert.text + output.slice(insert.at);
-    fixes.push({ line: insertLine, pos: -1, rule: '@use', from: '', to: rule, addsUse: true });
+    rules.forEach(rule => fixes.push({ line: insertLine, pos: -1, rule: '@use', from: '', to: rule, addsUse: true }));
   }
 
   for (const d of definitions) {
@@ -584,9 +620,10 @@ function checkBuildConfig(inputs) {
       for (const m of text.matchAll(value)) {
         const where = `${path.relative(process.cwd(), file) || file}:${lineOf(m.index)}`;
         if (/@import\b/.test(m[1])) {
-          notes.push(`${where}  ${short(m[0])}\n    Sass puts this before each <style> block and each .scss file imported from JavaScript, and @use must come before @import.\n    Change the @import to @use "<same path>" as *; or the @use "sass:color" added there fails with "@use rules must be written before any other rules".`);
-        } else if (/sass:color/.test(m[1])) {
-          notes.push(`${where}  ${short(m[0])}\n    This already loads sass:color into each <style> block, so the @use "sass:color" added to those blocks loads it twice, which Sass rejects.\n    Remove it from here, or remove the added lines from the .vue files.`);
+          notes.push(`${where}  ${short(m[0])}\n    Sass puts this before each <style> block and each .scss file imported from JavaScript, and @use must come before @import.\n    Change the @import to @use "<same path>" as *; or the @use rules added there fail with "@use rules must be written before any other rules".`);
+        } else if (/sass:(?:color|math)/.test(m[1])) {
+          const module = /sass:color/.test(m[1]) ? 'sass:color' : 'sass:math';
+          notes.push(`${where}  ${short(m[0])}\n    This already loads ${module} into each <style> block, so a @use "${module}" added to those blocks loads it twice, which Sass rejects.\n    Remove it from here, or remove the added lines from the .vue files.`);
         }
       }
     }
@@ -935,14 +972,16 @@ function findMigrator(root) {
   return null;
 }
 
-// The app's own Dart Sass (sass or sass-embedded), for the compile check.
+// Dart Sass (sass or sass-embedded) for the compile check: the app's own, else the one next to this script.
 function loadSass(root) {
-  const require = createRequire(path.join(root, 'package.json'));
-  for (const name of ['sass', 'sass-embedded']) {
-    try {
-      return require(name);
-    } catch {
-      // try the next one
+  for (const base of [root, SCRIPT_DIR]) {
+    const require = createRequire(path.join(base, 'package.json'));
+    for (const name of ['sass', 'sass-embedded']) {
+      try {
+        return { sass: require(name), own: base === root };
+      } catch {
+        // try the next one
+      }
     }
   }
 
@@ -972,7 +1011,8 @@ function sassCompiler(sass, { srcDir, nodeModules, tmp, root }) {
   };
   const silent = { warn() {}, debug() {} };
   const options = dirs => ({ loadPaths: [...dirs, nodeModules], importers: [importer], logger: silent });
-  const attempt = fn => {
+  // `shifted`: a file compiled with `prefixLines` lines in front of it, for its error line numbers.
+  const attempt = (fn, shifted = null, prefixLines = 0) => {
     try {
       return { css: fn().css };
     } catch (error) {
@@ -981,7 +1021,8 @@ function sassCompiler(sass, { srcDir, nodeModules, tmp, root }) {
       let where = '';
       if (url && String(url).startsWith('file:')) {
         const file = fileURLToPath(url);
-        where = ` (${toPosix(path.relative(tmp && isInside(file, tmp) ? tmp : root, file))}:${error.span.start.line + 1})`;
+        const line = error.span.start.line + 1 - (file === shifted ? prefixLines : 0);
+        where = ` (${toPosix(path.relative(tmp && isInside(file, tmp) ? tmp : root, file))}:${line})`;
       }
 
       return { error: message + where };
@@ -989,14 +1030,17 @@ function sassCompiler(sass, { srcDir, nodeModules, tmp, root }) {
   };
 
   return {
-    file: file => attempt(() => sass.compile(file, options([]))),
+    // `prefix` is the build's additionalData, which it puts in front of each stylesheet imported from JS.
+    file: (file, prefix = '') => (prefix
+      ? attempt(() => sass.compileString(prefix + fs.readFileSync(file, 'utf8'), { ...options([]), url: pathToFileURL(file) }), file, prefix.split('\n').length - 1)
+      : attempt(() => sass.compile(file, options([])))),
     string: (source, dir, indented) => attempt(() => sass.compileString(source, { ...options([dir]), syntax: indented ? 'indented' : 'scss' }))
   };
 }
 
 /**
  * The --imports mode. Returns the exit code.
- *   migrator: { version, run(cwd, args) } (default: the app's sass-migrator)
+ *   migrator: { version, run(cwd, args) } (default: the app's sass-migrator; false: none)
  *   sass:     a Dart Sass module, or false to skip the compile check (default: the app's)
  *   git:      dir → `git status --porcelain` output, or null outside git
  */
@@ -1054,9 +1098,9 @@ function migrateImports(inputs, { write = false, force = false, includePackages 
     else entries.push(file);
   }
 
-  const tool = entries.length ? (migrator ?? findMigrator(root)) : null;
+  const tool = entries.length ? (migrator === undefined ? findMigrator(root) : migrator || null) : null;
   if (entries.length && !tool) {
-    log('sass-migrator is not installed. Install it in your app, then run this again:');
+    log('sass-migrator is not installed in the app or next to this script. Install it in your app, then run this again:');
     log('');
     log('  npm install --save-dev sass-migrator');
     return 1;
@@ -1065,13 +1109,20 @@ function migrateImports(inputs, { write = false, force = false, includePackages 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sass-imports-'));
   try {
     // The copy uses paths sass-migrator can resolve: @/ becomes a relative path and ~pkg becomes pkg.
+    // It also gets LF line endings: with CRLF, sass-migrator leaves blank lines where it removed
+    // declarations and writes the lines it adds with LF. CRLF files get CRLF back.
     const prepared = new Map();
     const restore = new Map();
+    const crlf = new Set();
     for (const file of stylesheets) {
       const r = rel(file);
       const dest = path.join(tmp, r);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       let text = sources.get(file);
+      if (text.includes('\r\n')) {
+        crlf.add(r);
+        text = text.replace(/\r\n/g, '\n');
+      }
       if (!/\.css$/i.test(file)) {
         const back = new Map();
         text = mapUrls(text, file.endsWith('.sass'), url => {
@@ -1102,18 +1153,18 @@ function migrateImports(inputs, { write = false, force = false, includePackages 
       }
     }
 
-    // What the migrator changed, with the original @/ and ~ paths put back.
+    // What the migrator changed, with the original @/ and ~ paths and line endings put back.
     const changed = [];
+    const mostlyCrlf = crlf.size > stylesheets.length / 2;
     for (const file of projectStylesheets(tmp)) {
       const r = toPosix(path.relative(tmp, file));
       let text = fs.readFileSync(file, 'utf8');
       if (prepared.get(r) === text) continue;
       const back = restore.get(r);
-      if (back) {
-        text = mapUrls(text, r.endsWith('.sass'), url => back.get(url) ?? null);
-        fs.writeFileSync(file, text);
-      }
+      if (back) text = mapUrls(text, r.endsWith('.sass'), url => back.get(url) ?? null);
       const original = sources.get(path.join(root, ...r.split('/')));
+      if (original === undefined ? mostlyCrlf : crlf.has(r)) text = text.replace(/\r?\n/g, '\r\n');
+      fs.writeFileSync(file, text);
       if (text !== original) changed.push({ rel: r, text, created: original === undefined });
     }
 
@@ -1153,20 +1204,23 @@ function migrateImports(inputs, { write = false, force = false, includePackages 
     }
 
     // ── Compile check
-    const compiler = sass === undefined ? loadSass(root) : sass;
+    const found = sass === undefined ? loadSass(root) : sass && { sass, own: true };
+    const compiler = found?.sass;
     let broken = [];
     log('');
     if (!compiler) {
-      log("Not compiled: Dart Sass (sass or sass-embedded) isn't installed in the app, so build it after --write to check.");
+      log("Not compiled: Dart Sass (sass or sass-embedded) isn't installed in the app or next to this script, so build it after --write to check.");
     } else {
-      const version = String(compiler.info ?? '').split('\t')[1] ?? '';
+      const version = (String(compiler.info ?? '').split('\t')[1] ?? '') + (found.own ? '' : " (this script's copy: the app has none installed)");
       const before = sassCompiler(compiler, { ...ctx, root });
       const after = sassCompiler(compiler, { ...ctx, srcDir: path.join(tmp, rel(ctx.srcDir)), tmp, root });
       const data = configs.find(c => c.data)?.data ?? { before: '', after: '' };
+      // The build puts additionalData in front of each entry stylesheet as well as each <style> block.
+      const rootPrefix = (file, side) => (path.extname(file) === '.scss' && data[side] ? `${data[side]}\n` : '');
       const checks = roots.map(file => ({
         name: rel(file),
-        before: before.file(file),
-        after: after.file(path.join(tmp, rel(file)))
+        before: before.file(file, rootPrefix(file, 'before')),
+        after: after.file(path.join(tmp, rel(file)), rootPrefix(file, 'after'))
       }));
       for (const v of vue) {
         const dir = path.dirname(v.file);
@@ -1198,6 +1252,11 @@ function migrateImports(inputs, { write = false, force = false, includePackages 
           unchecked: `didn't compile before either, so it wasn't checked (${c.before.error})`
         }[c.status];
         log(`  ${c.status.padEnd(9)} ${c.name}: ${detail}`);
+        if (c.status === 'broken' && data.after && /already loaded, so it can't be configured/.test(c.after.error)) {
+          log('            The build config\'s additionalData loads that module into this stylesheet before its own @use ... with (...) can.');
+          log('            Move those values into the module\'s own defaults, or into a file that does @forward "<module>" with (...) and');
+          log('            load that file from additionalData instead.');
+        }
       }
     }
 
@@ -1261,7 +1320,7 @@ function run(argv, log = console.log, options = {}) {
   const inputs = own.filter(arg => !arg.startsWith('--'));
   if (!inputs.length || own.includes('--help')) {
     log('Usage: node migrate-sass.mjs [--write] <file-or-dir>...');
-    log('  Replaces deprecated Sass color functions (darken(), red(), ...) with color.adjust() / color.channel() in .scss, .sass and .vue <style> blocks.');
+    log('  Replaces deprecated Sass color functions (darken(), red(), ...) with sass:color code that gives the same CSS, in .scss, .sass and .vue <style> blocks.');
     log('Usage: node migrate-sass.mjs --imports [--write] [--include-packages] [--force] <app-or-src-dir> [-- <sass-migrator args>]');
     log("  Moves @import to @use with your app's sass-migrator, plus .vue <style> blocks and the build config's additionalData.");
     log('Without --write nothing is changed: the planned fixes and the review items are printed.');

@@ -10,7 +10,7 @@ Scripts for moving a Vue 2 + BootstrapVue app to Vue 3 + BootstrapVueNext. They 
 | `migrate-to-vue3.mjs` | The remaining `<b-modal>` renames, plus a review list (`$bvModal`, old `v-model` components, `Vue.use(VeeValidate)`) |
 | `migrate-typeahead.mjs` | Moves `vue-bootstrap-typeahead` usages to `vue3-bootstrap-typeahead`, plus a review list |
 | `check-templates.mjs` | Compiles every `.vue` template and lists each error with its file and line |
-| `migrate-sass-colors.mjs` | Replaces Sass's deprecated `darken()` / `lighten()` with `color.adjust()` |
+| `migrate-sass.mjs` | Fixes two Dart Sass deprecations: color functions (`darken()`, `red()` and the rest) and, with `--imports`, `@import` → `@use` |
 
 [docs/typeahead-vue2-vs-vue3.md](docs/typeahead-vue2-vs-vue3.md) compares the two typeahead packages.
 
@@ -60,10 +60,14 @@ Run `migrate-slots.mjs` **before** `bs5-migrate.mjs`, and commit between steps. 
    node check-templates.mjs ../my-app
    ```
 
-`migrate-sass-colors.mjs` doesn't depend on the other steps, so you can run it at any point:
+`migrate-sass.mjs` doesn't depend on the other steps, so you can run it at any point. Fix the color functions first and commit, then move `@import` to `@use`:
 
 ```bash
-node migrate-sass-colors.mjs --write ../my-app/src
+node migrate-sass.mjs --write ../my-app/src
+```
+
+```bash
+node migrate-sass.mjs --imports --write ../my-app
 ```
 
 Without `--write`, the `migrate` scripts and `bs5-migrate.mjs` only report what they would change. `find-slots.mjs` never changes files.
@@ -236,47 +240,100 @@ npm install vue3-bootstrap-typeahead
 
 It doesn't read `.css` or `.scss` files, so search those for the old class names. Line numbers refer to the files before the run, and running it twice is safe.
 
-## migrate-sass-colors.mjs
+## migrate-sass.mjs
 
-Dart Sass deprecated the global `darken()` and `lighten()` functions, and Dart Sass 3 will remove them. This script replaces each call with `color.adjust()`, which is what those functions always did, so the colors don't change. It reads `.scss` and `.sass` files, plus `<style lang="scss">` and `<style lang="sass">` blocks in `.vue` files, and skips `node_modules`, `dist`, `build`, `coverage`, `out` and dot-directories. It works on its own, so you can copy it into any project.
+Fixes two deprecations that Dart Sass 3 will turn into errors: the global color functions, and `@import`. It reads `.scss` and `.sass` files, plus `<style lang="scss">` and `<style lang="sass">` blocks in `.vue` files, and skips `node_modules`, `dist`, `build`, `coverage`, `out` and dot-directories. It works on its own, so you can copy it into any project.
+
+### Color functions
+
+Dart Sass 1.79 deprecated the global color functions listed below (the `color-functions` deprecation). The script replaces each call with the `sass:color` function Sass's warning suggests, which gives the same result.
 
 ```bash
-node migrate-sass-colors.mjs ../my-app/src
+node migrate-sass.mjs ../my-app/src
 ```
 
 ```bash
-node migrate-sass-colors.mjs --write ../my-app/src
+node migrate-sass.mjs --write ../my-app/src
 ```
 
 **Fixed automatically** (`fix` lines):
 
 | Before | After |
 |---|---|
-| `darken($c, 10%)` | `color.adjust($c, $lightness: -10%)` |
-| `lighten($c, 10%)` | `color.adjust($c, $lightness: 10%)` |
-| `darken($c, 10)` | `color.adjust($c, $lightness: -10%)`: the unit Sass assumed is now written out |
+| `darken($c, 10%)` / `lighten($c, 10%)` | `color.adjust($c, $lightness: -10%)` / `color.adjust($c, $lightness: 10%)` |
+| `desaturate($c, 10%)` / `saturate($c, 10%)` | `color.adjust($c, $saturation: -10%)` / `color.adjust($c, $saturation: 10%)` |
+| `adjust-hue($c, 30deg)` | `color.adjust($c, $hue: 30deg)` |
+| `transparentize($c, .2)` / `fade-out($c, .2)` | `color.adjust($c, $alpha: -.2)` |
+| `opacify($c, .2)` / `fade-in($c, .2)` | `color.adjust($c, $alpha: .2)` |
+| `red($c)` / `green($c)` / `blue($c)` | `color.channel($c, "red", $space: rgb)`, and so on |
+| `hue($c)` / `saturation($c)` / `lightness($c)` | `color.channel($c, "hue", $space: hsl)`, and so on |
+| `color.red($c)` … `color.whiteness($c)` / `color.blackness($c)` | `color.channel($c, "red", $space: rgb)` … `color.channel($c, "whiteness", $space: hwb)` (the `color-4-api` deprecation, same fix) |
+| `darken($c, 10)` | `color.adjust($c, $lightness: -10%)`: the unit Sass assumed is now written out (also for `saturate()` and `desaturate()`) |
 | `darken($c, $amount)` | `color.adjust($c, $lightness: -$amount)` |
 | `darken($c, math.div($a, 2))` | `color.adjust($c, $lightness: -(math.div($a, 2)))`: `-math.div(…)` wouldn't parse |
 | `darken($color: $c, $amount: 5%)` | `color.adjust($c, $lightness: -5%)` |
 | `darken(lighten($c, 5%), 10%)` | Both calls, inner one first |
 
+`saturate()` with one argument is CSS's filter function (`filter: saturate(150%)`), so it stays. `fade_out()` and `adjust_hue()` count as the same functions, as they do in Sass. `color.channel()` needs Dart Sass 1.79 or newer, the version that started the warnings.
+
 It also adds `@use "sass:color";` to each file or `<style>` block it changes. It goes after the `@use`, `@forward` and `@charset` rules already at the top, or before everything else when there are none, because Sass requires `@use` before any `@import`. If the file already loads `sass:color`, its namespace is used (`as c` gives `c.adjust()`). If another module already takes the `color` namespace, the new rule is `@use "sass:color" as sass-color`.
 
-It skips comments, plain strings, `@include darken(…)`, `-darken(…)`, `my-darken(…)` and `$darken`, but converts calls inside `#{…}` interpolation. A `.sass` file gets `@use "sass:color"` with no semicolon.
+It skips comments, plain strings, `@include darken(…)`, `-darken(…)`, `my-darken(…)`, `$darken`, and `x.red(…)` from any module other than the file's own `sass:color`, but converts calls inside `#{…}` interpolation. A `.sass` file gets `@use "sass:color"` with no semicolon.
 
 **Reported for review** (`review` lines, never changed):
 
 - Calls it can't read: `darken($args...)`, a missing amount, extra or unknown arguments.
-- A project `@function darken` or `@function lighten`: it overrides Sass's version, so calls to it are left alone in every file.
+- A `%` amount in `transparentize()`, `opacify()`, `fade-in()` or `fade-out()`: they take a number from 0 to 1, and `color.adjust()` reads `$alpha: 50%` as `0.5`, so write the number you meant.
+- A project function with one of these names, such as `@function darken` or `@function red`: it overrides Sass's version, so calls to it are left alone in every file.
 - A build config (`vite.config.*`, `vue.config.*`, `nuxt.config.*`, `webpack.config.*` or `quasar.config.*` next to the nearest `package.json`) whose Sass `additionalData` or `prependData` contains `@import`. The build puts that text before every `<style>` block and every `.scss` file imported from JavaScript, so the added `@use` would fail with "@use rules must be written before any other rules". Change the `@import "x"` there to `@use "x" as *`. The same section also flags an `additionalData` that already loads `sass:color`, because Sass rejects loading it twice.
 
-A variable amount with no unit (`$step: 5`) stays as it is, and newer Dart Sass warns about it in `color.adjust()`: give the variable a `%`. It doesn't touch the other deprecated color functions (`saturate()`, `desaturate()`, `adjust-hue()`, `transparentize()`, `opacify()`, `fade-in()`, `fade-out()`). Line numbers refer to the files before the run, and running it twice is safe.
+A variable lightness or saturation amount with no unit (`$step: 5`) stays as it is, and newer Dart Sass warns about it in `color.adjust()`: give the variable a `%`. Global functions that only the later `global-builtin` deprecation covers, such as `alpha()`, `opacity()`, `mix()`, `grayscale()`, `adjust-color()` and `map-get()`, aren't changed here. `--imports` changes them in `.scss` files, because `sass-migrator` does. Line numbers refer to the files before the run, and running it twice is safe.
+
+### @import → @use (`--imports`)
+
+`@import` can't simply be renamed. With `@use`, a file only sees what it loads itself, its members get a namespace, and variables set before an import have to be passed with `with (…)`. Sass's official [sass-migrator](https://sass-lang.com/documentation/cli/migrator/) works all of that out, so this mode runs it and adds the parts it doesn't cover. Install it in your app first:
+
+```bash
+npm install --save-dev sass-migrator
+```
+
+Pass the app folder (or `src`), and run it with your app committed. `--write` refuses to run with uncommitted changes, so that `git diff` shows exactly what changed:
+
+```bash
+node migrate-sass.mjs --imports ../my-app
+```
+
+```bash
+node migrate-sass.mjs --imports --write ../my-app
+```
+
+What it does:
+
+1. **Copies your stylesheets to a temporary folder** and runs `sass-migrator module --migrate-deps` there, on every `.scss` / `.sass` file that no other stylesheet loads. The migrator also converts the files those load. So a dry run never touches your files. `sass-migrator` can't resolve `@/` or `~` paths, so the copy uses relative paths instead, and the originals are put back afterwards.
+2. **Skips any file tree that loads a package's Sass**, such as `~bootstrap/scss/…`, and says which. Bootstrap 5 still builds its Sass with `@import`, so its functions, variables and mixins don't work loaded one at a time with `@use`. Keep those `@import` rules, and silence the warning with `silenceDeprecations: ['import']` in your Sass options until Bootstrap supports `@use`. To let `sass-migrator` try anyway, pass `--include-packages`, which also gives it `node_modules` as a load path.
+3. **Converts `@import` at the top of `.vue` `<style>` blocks** to `@use "…" as *`, which `sass-migrator` can't do. `as *` keeps `$primary` and every other name unprefixed. An `@import` stays and is reported when it:
+   - loads a package, or comes after one;
+   - comes after other rules or variables (`@use` must come first, and variables set before it may be configuration);
+   - is nested inside a rule (use `meta.load-css()`);
+   - loads a file the script can't find.
+
+   Plain CSS imports (`url(…)`, `.css`, media queries) stay; they aren't deprecated.
+4. **Converts `additionalData`** in `vite.config.*`, `vue.config.*`, `nuxt.config.*`, `webpack.config.*` or `quasar.config.*`, when every `@import` in it loads an `@/` file: `@import "@/styles/variables";` becomes `@use "@/styles/variables" as *;`. An `additionalData` that loads Bootstrap, or is built from JavaScript, is reported instead.
+5. **Compiles before and after with your app's Dart Sass** (`sass` or `sass-embedded`): every entry stylesheet, and every `.vue` `<style>` block with `additionalData` in front, the way the build resolves `@/` and `~`. Each one is reported as same CSS, `changed` (it compiles, but the CSS differs, for example because `@use` loads a file once where `@import` repeated it), `broken`, or `unchecked` (it didn't compile on its own before either, such as a partial that relies on `additionalData`). **If anything is `broken`, `--write` writes nothing**; `--force` writes anyway.
+
+Arguments after `--` go to `sass-migrator`, for example `--forward=all` or `--remove-prefix=app-`:
+
+```bash
+node migrate-sass.mjs --imports ../my-app -- --forward=all
+```
+
+`sass-migrator module` also moves global built-in functions to their modules (`map-get()` → `map.get()`, plus `@use "sass:map"`), which fixes the `global-builtin` deprecation in `.scss` files. Run the color-function fix first, or it turns `red()` into `color.red()`, which is itself deprecated. The compile check only covers what the script can compile on its own: `.scss` files imported from JavaScript are compiled without `additionalData`, and a `<style lang="sass">` block without it. Build the app afterwards.
 
 ## Tests
 
-The scripts have no dependencies. The tests use Vue's template compiler to check that converted templates are valid.
+The scripts have no dependencies. The tests use Vue's template compiler to check that converted templates are valid. The `--imports` tests use a stand-in for `sass-migrator` and Dart Sass, so they check this script's own steps, not those tools.
 
-The `migrate-sass-colors.mjs` tests also compile the converted Sass and compare it with the original, but only when `sass` is installed; otherwise they're skipped. To run them:
+The `migrate-sass.mjs` color tests also compile the converted Sass and compare it with the original, but only when `sass` is installed; otherwise they're skipped. To run them:
 
 ```bash
 npm install --save-dev sass

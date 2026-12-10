@@ -150,11 +150,49 @@ The component rules follow BootstrapVueNext 1.4, checked against its type defini
 | `<b-img-lazy>`, `<b-card-img-lazy>`, `<b-card-sub-title>`, `<b-button-close>` | `<b-img lazy>`, `<b-card-img lazy>`, `<b-card-subtitle>`, `<b-close-button>` | Also in imports |
 | `hide-goto-end-buttons`, `hide-ellipsis` (`<b-pagination>`), `label-sr-only` (`<b-form-group>`), `link-classes` (`<b-nav-item>`), `title-link-attributes` (`<b-tab>`), `stars` (`<b-form-rating>`), `sub-title` (`<b-card>`) | `no-goto-end-buttons`, `no-ellipsis`, `label-visually-hidden`, `link-class`, `title-link-attrs`, `length`, `subtitle` | Renamed props |
 | `<b-table>` `selected-variant`, `sort-direction`, `table-variant` | `selection-variant`, `initial-sort-direction`, `variant` | |
+| `<b-table>` `filter-debounce`, `filter-included-fields`, `tbody-tr-attr` (also `<b-table-lite>`), `<b-thead head-variant>`, `<b-tfoot foot-variant>` | `debounce`, `filterable`, `tbody-tr-attrs`, `variant` | |
+| `<b-card-header>`, `-footer`, `-body`, `<b-card-title>`, `<b-card-sub-title>`, `<b-card-text>`: `header`, `header-tag`, `header-bg-variant`, `body-text-variant`, `title-tag`, `text-tag`, … | `text`, `tag`, `bg-variant`, `text-variant`, …, and `header-class` / `footer-class` / `body-class` merged into `class` | The card parts dropped their prefixes |
+| `<b-sidebar>` `no-enforce-focus`, `no-slide`, `close-label`, `sidebar-class`, `bg-variant="dark"`, `text-variant="light"` | `no-trap`, `no-animation`, `header-close-label`, `class`, `class="bg-dark text-light"` | The offcanvas has no variant props |
+| `<b-alert dismiss-label>`, `<b-alert fade>`, `<b-collapse appear>`, `<b-dropdown-group header-classes>`, `<b-button-group aria-role>`, `<b-skeleton-table hide-header>` | `close-label`, removed (alerts fade by default), `initial-animation`, `header-class`, `role`, `no-header` | |
+| `<b-avatar badge-top badge-left>` | `badge-placement="top-start"` | |
+| `<b-card overlay>` | `img-placement="overlay"` | |
+| `<b-popover content>`, `custom-class`, `container="app"` (the last two also on `<b-tooltip>`) | `body`, `class`, `teleport-to="#app"` | `teleport-to` takes a CSS selector |
 | `<b-carousel>` `label-next`, `label-prev`, `label-goto-slide`, `@sliding-start`, `@sliding-end` | `controls-next-text`, `controls-prev-text`, `indicators-button-label`, `@slide`, `@slid` | |
 | Slots `#modal-*`, `#dismiss`, `#toast-title`, `#emptyfiltered`, `#row-details` | `#*`, `#close`, `#title`, `#empty-filtered`, `#row-expansion` | On the components that renamed them |
 | `<b-table>` slot data `toggleDetails`, `detailsShowing` | `toggleExpansion`, `expansionShowing` | `{ toggleDetails }` becomes `{ toggleExpansion: toggleDetails }`, so the slot's code is unchanged |
 
 **Reported for review:** bound direction props on dropdowns, `@change` on `<b-form-input>` (it now gets the browser's event), `<b-toast>` auto-hiding (set the `v-model` to a number of milliseconds), `toaster`, `<b-carousel>` handlers (they now get a `BvCarouselEvent`), and `<b-pagination-nav>` and `<b-toaster>`, which BootstrapVueNext doesn't have. `<b-form-datepicker>`, `<b-calendar>` and `<b-form-timepicker>` are reported with their replacements, `<b-date-picker>` and `<b-time-field>`, whose values are `@internationalized/date` objects rather than strings. The report's setup snippet wraps App.vue in `<BApp>`, which `useModal()` and `useToast()` need.
+
+Also reported, each with what to do instead:
+
+- Raw-HTML props (`html`, `*-html`, `html-field`) on every component but `<b-modal>`, whose ones `migrate-to-vue3.mjs` converts.
+- The Vue Router 4 link props `append`, `event` and `exact-path-active-class`, as well as `exact` and `exact-path`.
+- Props with no replacement: `<b-table table-class>` (only `<b-table-lite>` keeps it), `<b-dropdown block popper-opts toggle-tag>`, `<b-form-rating icon-*>`, `<b-table no-sort-reset sort-compare-locale filter-ignored-fields tbody-transition-*>`, `<b-sidebar z-index backdrop-variant no-close-on-route-change>`, `<b-popover disabled fallback-placement variant>`, `<b-avatar icon badge-offset>`, `<b-form-input no-wheel>`, `<b-button-close content text-variant>`, `<b-skeleton type height>` and a few more.
+- `<b-form-rating>`'s `#icon-empty`, `#icon-full` and `#icon-half` slots: the default slot draws every star.
+- Events that are gone: `<b-table @sort-changed @refreshed>`, `<b-tabs @changed>`, and `@enabled` / `@disabled` on tooltips and popovers. `@row-selected` now gets one row at a time; the selected rows are `v-model:selected-items`.
+- `v-b-tooltip` / `v-b-popover` modifiers the directive ignores (`.d500`, `.o10`, `.topleft`, `.nofade`, `.html`, `.v-danger`, a `:container` argument), with the value to pass instead, e.g. `{ delay: 500, placement: 'top-start' }`.
+- Sidebars without `bg-variant` / `text-variant`: BootstrapVue made them `bg-light text-dark`.
+
+### BootstrapVue classes in your CSS
+
+BootstrapVue rendered classes of its own that BootstrapVueNext doesn't, so CSS rules aimed at them stop matching without an error. Selectors are renamed where BootstrapVueNext renders an equivalent:
+
+| BootstrapVue | BootstrapVueNext |
+|---|---|
+| `.b-sidebar`, `-header`, `-body`, `-backdrop`, `.b-sidebar-right` | `.offcanvas`, `-header`, `-body`, `-backdrop`, `.offcanvas-end` |
+| `.b-toast .toast`, `.b-toast`, `.b-toaster` | `.toast`, `.toast`, `.toast-container` |
+| `.b-tooltip`, `.b-popover` | `.tooltip`, `.popover` |
+| `.b-rating`, `.b-rating-star`, `.b-rating-value` | `.b-form-rating`, `.b-form-rating-item`, `.rating-value-text` |
+| `.b-dropdown-text`, `.b-table-caption-top`, `.card-img-left` / `-right` | `.dropdown-item-text`, `.caption-top`, `.card-img-start` / `-end` |
+| `.b-skeleton`, `-animate-wave`, `-animate-fade` | `.placeholder`, `.placeholder-wave`, `.placeholder-glow` |
+
+The rest are reported with what to target instead: variant classes (`.b-toast-danger`, `.b-tooltip-dark`), toaster positions, `.b-sidebar-outer` / `-footer`, `.b-table-details` and the selection classes, `.b-form-tags-field`, `.b-dropdown-form`, `.b-custom-control-lg`, `.media-aside`, the calendar and time classes, and the icon animations. Only selectors change: markup naming these classes is left alone.
+
+### Deep selectors and Bootstrap's JavaScript
+
+- `.a >>> .b`, `.a /deep/ .b`, `.a::v-deep .b` and `::v-deep(.b)` become `.a :deep(.b)`, Vue 3's form (the old ones are deprecated). `::v-deep` around nested Sass rules is reported, and comments are left alone.
+- `[data-toggle]`, `[data-dismiss]`, `[data-ride]`, `[data-spy]` and `[data-slide]` selectors in script strings become `[data-bs-*]`, to match the markup.
+- Reported: `import $ from 'jquery'`, jQuery plugin calls (`$('#m').modal('show')`, `.tooltip()`, …), and imports of Bootstrap's own JavaScript (`bootstrap`, `bootstrap/dist/js/*`, `bootstrap/js/dist/*`), which BootstrapVueNext doesn't need. The report suggests removing `jquery` from package.json, so these would break.
 
 ## migrate-slots.mjs
 

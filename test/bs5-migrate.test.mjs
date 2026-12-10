@@ -453,3 +453,158 @@ describe('Sass mixin arguments Bootstrap 5 dropped', () => {
     assert.match(messages('.a { @include rfs(2rem, true); }', 'x.scss')[0], /dropped the \$important argument/);
   });
 });
+
+const flagsOf = (source, filename = 'x.vue') => migrate(source, filename).flags;
+
+describe('BootstrapVue classes in your CSS', () => {
+  test('renamed where BootstrapVueNext renders an equivalent class', () => {
+    assert.strictEqual(
+      scss('.b-sidebar.b-sidebar-right .b-sidebar-body { a: b; } .b-popover .popover-body { a: b; } .b-rating .b-rating-star { a: b; }'),
+      '.offcanvas.offcanvas-end .offcanvas-body { a: b; } .popover .popover-body { a: b; } .b-form-rating .b-form-rating-item { a: b; }',
+    );
+    assert.strictEqual(scss('.b-table-caption-top caption, .card-img-left, .b-skeleton-animate-wave { a: b; }'), '.caption-top caption, .card-img-start, .placeholder-wave { a: b; }');
+  });
+
+  test('.b-toast wrapped .toast; BootstrapVueNext renders .toast alone', () => {
+    assert.strictEqual(scss('.b-toast .toast { a: b; } .b-toast > .toast { a: b; } .b-toast .toast-header { a: b; }'), '.toast { a: b; } .toast { a: b; } .toast .toast-header { a: b; }');
+  });
+
+  test('classes with no equivalent are flagged and left', () => {
+    const source = '.b-toaster.b-toaster-top-right { a: b; }\n.b-toast-danger .toast-header { a: b; }\n.b-table-details td { a: b; }';
+    assert.strictEqual(scss(source), '.toast-container.b-toaster-top-right { a: b; }\n.b-toast-danger .toast-header { a: b; }\n.b-table-details td { a: b; }');
+    const flags = flagsOf(source, 'x.scss');
+    assert.deepStrictEqual(flags.map(f => [f.line, f.rule]), [[1, 'bv-css'], [2, 'bv-css'], [3, 'bv-css']]);
+    assert.match(flags[2].msg, /set details-td-class on <b-table>/);
+  });
+
+  test('markup and declarations are left alone', () => {
+    assert.strictEqual(html('<div class="b-sidebar b-toast"></div>'), '<div class="b-sidebar b-toast"></div>');
+    assert.strictEqual(scss('.a { content: ".b-sidebar"; }'), '.a { content: ".b-sidebar"; }');
+  });
+});
+
+describe('More BootstrapVueNext props', () => {
+  test('card parts drop their prefixes, and their class props merge into class', () => {
+    assert.strictEqual(
+      tpl('<b-card-header header="Hi" header-tag="h5" header-bg-variant="dark" header-class="x" class="y"></b-card-header>'),
+      '<b-card-header text="Hi" tag="h5" bg-variant="dark" class="y x"></b-card-header>',
+    );
+    assert.strictEqual(tpl('<b-card-body :sub-title="s" body-text-variant="muted"></b-card-body>'), '<b-card-body :subtitle="s" text-variant="muted"></b-card-body>');
+    assert.strictEqual(tpl('<b-card-title title="T" title-tag="h2"></b-card-title>'), '<b-card-title text="T" tag="h2"></b-card-title>');
+    assert.strictEqual(tpl('<b-card-sub-title sub-title="S"></b-card-sub-title>'), '<b-card-subtitle text="S"></b-card-subtitle>');
+    assert.strictEqual(tpl('<b-card-text text-tag="div"></b-card-text>'), '<b-card-text tag="div"></b-card-text>');
+  });
+
+  test('table, alert, collapse, dropdown group and button group renames', () => {
+    assert.strictEqual(
+      tpl('<b-table filter-debounce="300" :filter-included-fields="f" :tbody-tr-attr="fn" />'),
+      '<b-table debounce="300" :filterable="f" :tbody-tr-attrs="fn" />',
+    );
+    assert.strictEqual(tpl('<b-thead head-variant="dark"></b-thead><b-tfoot foot-variant="light"></b-tfoot>'), '<b-thead variant="dark"></b-thead><b-tfoot variant="light"></b-tfoot>');
+    assert.strictEqual(tpl('<b-alert dismiss-label="Shut" fade>x</b-alert>'), '<b-alert close-label="Shut">x</b-alert>');
+    assert.strictEqual(tpl('<b-collapse id="c" appear>x</b-collapse>'), '<b-collapse id="c" initial-animation>x</b-collapse>');
+    assert.strictEqual(tpl('<b-dropdown-group header-classes="h">x</b-dropdown-group>'), '<b-dropdown-group header-class="h">x</b-dropdown-group>');
+    assert.strictEqual(tpl('<b-button-group aria-role="toolbar">x</b-button-group>'), '<b-button-group role="toolbar">x</b-button-group>');
+  });
+
+  test('<b-sidebar> props become offcanvas props and classes', () => {
+    assert.strictEqual(
+      tpl('<b-sidebar bg-variant="dark" text-variant="light" no-enforce-focus no-slide close-label="Shut" sidebar-class="w-50">x</b-sidebar>'),
+      '<b-offcanvas no-trap no-animation header-close-label="Shut" class="w-50 bg-dark text-light" no-backdrop body-scrolling>x</b-offcanvas>',
+    );
+    assert.match(tplFlags('<b-sidebar>x</b-sidebar>').join('\n'), /was bg-light text-dark by default; add class="bg-light text-dark"/);
+    assert.doesNotMatch(tplFlags('<b-sidebar bg-variant="dark" text-variant="light">x</b-sidebar>').join('\n'), /by default/);
+    // :class is already there, so :sidebar-class is flagged rather than duplicated.
+    const out = tpl('<b-sidebar :class="a" :sidebar-class="b">x</b-sidebar>');
+    assert.match(out, /:sidebar-class="b"/);
+    assert.deepStrictEqual(compileErrors(out), []);
+    assert.deepStrictEqual(compileErrors(tpl('<b-sidebar class="a" :sidebar-class="b">x</b-sidebar>')), []);
+  });
+
+  test('<b-avatar> badge corner and <b-popover> props', () => {
+    assert.strictEqual(tpl('<b-avatar badge badge-top badge-left></b-avatar>'), '<b-avatar badge badge-placement="top-start"></b-avatar>');
+    assert.strictEqual(tpl('<b-avatar badge badge-left></b-avatar>'), '<b-avatar badge badge-placement="bottom-start"></b-avatar>');
+    assert.match(tplFlags('<b-avatar badge :badge-top="t"></b-avatar>')[0], /uses badge-placement/);
+    assert.strictEqual(
+      tpl('<b-popover target="t" content="Hi" custom-class="wide" container="app"></b-popover>'),
+      '<b-popover target="t" body="Hi" teleport-to="#app" class="wide"></b-popover>',
+    );
+  });
+
+  test('dropped props are flagged', () => {
+    const flags = tplFlags('<b-dropdown block :popper-opts="o" text="x">x</b-dropdown>');
+    assert.match(flags[0], /^<b-dropdown> block: no block prop/);
+    assert.match(flags[1], /floating-middleware/);
+    assert.match(tplFlags('<b-table no-sort-reset sort-compare-locale="de" />')[0], /^<b-table> no-sort-reset: gone/);
+    assert.match(tplFlags('<b-sidebar z-index="2000">x</b-sidebar>')[0], /^<b-sidebar> z-index: gone/);
+    assert.match(tplFlags('<b-tooltip target="t" variant="danger"></b-tooltip>')[0], /^<b-tooltip> variant: gone/);
+    assert.match(tplFlags('<b-table table-class="x" />')[0], /^<b-table> table-class: not a <b-table> prop/);
+    assert.deepStrictEqual(tplFlags('<b-table-lite table-class="x" />'), []);
+    assert.match(tplFlags('<b-form-rating v-model="r"><template #icon-full>*</template></b-form-rating>')[0], /^<b-form-rating> slot icon-full: gone/);
+  });
+
+  test('<b-card overlay> is img-placement="overlay"', () => {
+    assert.strictEqual(tpl('<b-card overlay img-src="a.png">x</b-card>'), '<b-card img-placement="overlay" img-src="a.png">x</b-card>');
+    assert.match(tplFlags('<b-card overlay img-top img-src="a.png">x</b-card>')[0], /uses img-placement="overlay" instead/);
+  });
+
+  test('raw-HTML props are flagged on every component but <b-modal>', () => {
+    assert.match(tplFlags('<b-card header-html="<b>x</b>"></b-card>')[0], /^<b-card> header-html: BootstrapVueNext has no raw-HTML props; put the markup in the matching slot/);
+    assert.match(tplFlags('<b-form-select :options="o" html-field="h" />')[0], /options are text only/);
+    assert.match(tplFlags('<b-progress-bar :label-html="l" />')[0], /:label-html/);
+    assert.deepStrictEqual(tplFlags('<b-modal title-html="<b>x</b>"></b-modal>'), []);
+    assert.deepStrictEqual(tplFlags('<div v-html="x"></div>'), []);
+  });
+
+  test('Vue Router 4 link props', () => {
+    const flags = flagsOf('<template><b-link to="/a" append event="dblclick" exact-path-active-class="e">x</b-link></template>');
+    assert.deepStrictEqual(flags.map(f => f.rule), ['router', 'router', 'router']);
+    assert.match(flags[0].msg, /^append on <b-link>: Vue Router 4 removed append/);
+  });
+
+  test('events BootstrapVueNext no longer emits are flagged', () => {
+    assert.match(tplFlags('<b-table :items="i" @sort-changed="s" />')[0], /^<b-table> @sort-changed: gone: use @sorted/);
+    assert.match(tplFlags('<b-tabs @changed="c"></b-tabs>')[0], /^<b-tabs> @changed: gone/);
+    assert.match(tplFlags('<b-tooltip target="t" @disabled="d"></b-tooltip>')[0], /@disabled: gone/);
+  });
+});
+
+describe('v-b-tooltip / v-b-popover modifiers', () => {
+  test('modifiers BootstrapVueNext reads pass without a flag', () => {
+    assert.deepStrictEqual(tplFlags('<span v-b-tooltip.hover.noninteractive.right title="x">x</span><b-button v-b-toggle.c1>x</b-button>'), []);
+  });
+
+  test('the rest are flagged with the value to use instead', () => {
+    assert.strictEqual(
+      tplFlags('<span v-b-tooltip.hover.html.v-danger.d500.topleft title="x">x</span>')[0],
+      "v-b-tooltip.hover.html.v-danger.d500.topleft: BootstrapVueNext's directive ignores .html .v-danger .d500 .topleft; pass { delay: 500, placement: 'top-start' } in its value instead; .html .v-danger have no equivalent (there is no raw-HTML or variant option).",
+    );
+    assert.match(tplFlags('<span v-b-popover:app.click.noninteractive="x">x</span>')[0], /noninteractive: true .*the :app container is gone too/);
+  });
+});
+
+describe("jQuery and Bootstrap's JavaScript", () => {
+  test('imports and jQuery plugin calls are flagged on their line', () => {
+    const source = "import $ from 'jquery';\nimport 'bootstrap';\nimport 'bootstrap/dist/css/bootstrap.css';\n$('#m').modal('show');\nconst theme = 'bootstrap';\n";
+    assert.deepStrictEqual(flagsOf(source, 'x.js').map(f => [f.line, f.rule]), [[1, 'bootstrap-js'], [2, 'bootstrap-js'], [4, 'bootstrap-js']]);
+  });
+
+  test('[data-toggle] selectors in strings follow the data-bs-* rename', () => {
+    const { output } = migrate("document.querySelectorAll('[data-toggle=\"tooltip\"], [data-dismiss]');\nconst t = '[data-target]';\n", 'x.js');
+    assert.strictEqual(output, "document.querySelectorAll('[data-bs-toggle=\"tooltip\"], [data-bs-dismiss]');\nconst t = '[data-target]';\n");
+  });
+});
+
+describe('Vue 3 deep selectors', () => {
+  test('>>>, /deep/ and ::v-deep become :deep()', () => {
+    assert.strictEqual(scss('.a >>> .b { x: 1; }\n.c /deep/ .d .e,\n.f >>> .g { x: 1; }'), '.a :deep(.b) { x: 1; }\n.c :deep(.d .e),\n.f :deep(.g) { x: 1; }');
+    assert.strictEqual(scss('::v-deep .h { x: 1; }\n.i::v-deep(.j) { x: 1; }\n.k {\n  &::v-deep .l { x: 1; }\n}'), ':deep(.h) { x: 1; }\n.i:deep(.j) { x: 1; }\n.k {\n  & :deep(.l) { x: 1; }\n}');
+  });
+
+  test('comments and declarations are left; ::v-deep around nested rules is flagged', () => {
+    assert.strictEqual(scss('/* a >>> b */\n// c >>> d\n.n { background: url(/deep/x.png); }'), '/* a >>> b */\n// c >>> d\n.n { background: url(/deep/x.png); }');
+    const source = '.k {\n  ::v-deep {\n    .m { x: 1; }\n  }\n}';
+    assert.strictEqual(scss(source), source);
+    assert.deepStrictEqual(flagsOf(source, 'x.scss').map(f => [f.line, f.rule]), [[2, 'vue3']]);
+  });
+});

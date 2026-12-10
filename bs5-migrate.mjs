@@ -24,7 +24,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 // ─── Bootstrap 4 → 5 classes ─────────────────────────────────────────────────
 
@@ -142,6 +142,55 @@ function mapClassToken(tok) {
     return { flag: `"${tok}…" builds a class at runtime: check its values (left/right → start/end, badge-* → text-bg-*).` };
   }
   return null;
+}
+
+// BootstrapVue's own classes (from its CSS and the markup it rendered). BootstrapVueNext doesn't
+// render them, so CSS rules aimed at them stop matching. In selectors they are renamed where
+// BootstrapVueNext renders an equivalent class and flagged otherwise; markup is left alone.
+const BV_CLASS_RENAMES = {
+  'b-sidebar': 'offcanvas',
+  'b-sidebar-header': 'offcanvas-header',
+  'b-sidebar-body': 'offcanvas-body',
+  'b-sidebar-backdrop': 'offcanvas-backdrop',
+  'b-sidebar-right': 'offcanvas-end',
+  'b-toast': 'toast',
+  'b-toaster': 'toast-container',
+  'b-tooltip': 'tooltip',
+  'b-popover': 'popover',
+  'b-rating': 'b-form-rating',
+  'b-rating-star': 'b-form-rating-item',
+  'b-rating-value': 'rating-value-text',
+  'b-dropdown-text': 'dropdown-item-text',
+  'b-table-caption-top': 'caption-top',
+  'card-img-left': 'card-img-start',
+  'card-img-right': 'card-img-end',
+  'b-skeleton': 'placeholder',
+  'b-skeleton-animate-wave': 'placeholder-wave',
+  'b-skeleton-animate-fade': 'placeholder-glow',
+};
+const BV_CLASS_FLAGS = [
+  [new RegExp(`^b-(toast|tooltip|popover)-(${VARIANT})$|^b-toast-solid$`), 'BootstrapVueNext has no variant classes here: give the component a class of your own and target that.'],
+  [/^b-toaster-/, 'BootstrapVueNext places toasts in a .toast-container positioned with utilities (top-0 end-0 …): target .toast-container.'],
+  [/^b-sidebar-outer$/, "BootstrapVueNext's offcanvas has no outer wrapper: move these styles to .offcanvas."],
+  [/^b-sidebar-footer$/, 'the offcanvas footer has no class of its own: set footer-class on <b-offcanvas> and target that.'],
+  [/^b-table-details$/, 'the row-expansion row has no class of its own: set details-td-class on <b-table> and target that.'],
+  [/^(b-table-(select-range|selectable-no-click|selecting)|bg-b-table-default)$/, "BootstrapVueNext doesn't render it; check what the table looks like and re-target the rule."],
+  [/^b-rating-/, "BootstrapVueNext's rating renders .b-form-rating-item stars: style those, or draw your own in its default slot."],
+  [/^b-form-tags-field$/, 'BootstrapVueNext names this wrapper .b-from-tags-field (sic): target .b-form-tags-input, the input itself, if you can.'],
+  [/^b-dropdown-form$/, 'set form-class on <b-dropdown-form> and target that.'],
+  [/^b-skeleton-/, "BootstrapVueNext's placeholders use Bootstrap 5's .placeholder classes: re-target the rule."],
+  [/^b-custom-control-(sm|lg)$/, 'Bootstrap 5 has no checkbox / radio sizes: size .form-check-input in your own CSS.'],
+  [/^media-aside(-right)?$/, 'Bootstrap 5 dropped the media object: target your own d-flex markup.'],
+  [/^(b-calendar|b-time)(-|$)|^b-form-btn-label-control$/, '<b-date-picker> / <b-time-field> render different markup: re-target the rule.'],
+  [/^b-icon-animation-|^b-iconstack$/, 'bootstrap-icons are a font: animate or stack .bi elements with your own CSS.'],
+  [/^bv-d-xs-down-none$/, "BootstrapVue's internal class: use d-none d-sm-block in the markup."],
+];
+
+// { to } or { flag, rule } for a BootstrapVue class in a selector, or null.
+function mapBvClass(tok) {
+  if (Object.hasOwn(BV_CLASS_RENAMES, tok)) return { to: BV_CLASS_RENAMES[tok] };
+  const hit = BV_CLASS_FLAGS.find(([re]) => re.test(tok));
+  return hit ? { flag: `.${tok} is BootstrapVue's own class, which BootstrapVueNext doesn't render: ${hit[1]}`, rule: 'bv-css' } : null;
 }
 
 const familyOf = cls => FAMILIES.findIndex(([added]) => added.test(cls));
@@ -371,12 +420,122 @@ const BVN_PROP_RENAMES = {
   'b-form-group': { 'label-sr-only': 'label-visually-hidden' },
   'b-nav-item': { 'link-classes': 'link-class' },
   'b-tab': { 'title-link-attributes': 'title-link-attrs' },
-  'b-table': { 'selected-variant': 'selection-variant', 'sort-direction': 'initial-sort-direction', 'table-variant': 'variant' },
-  'b-table-lite': { 'table-variant': 'variant' },
+  'b-table': {
+    'selected-variant': 'selection-variant', 'sort-direction': 'initial-sort-direction', 'table-variant': 'variant',
+    'tbody-tr-attr': 'tbody-tr-attrs', 'filter-debounce': 'debounce', 'filter-included-fields': 'filterable',
+  },
+  'b-table-lite': { 'table-variant': 'variant', 'tbody-tr-attr': 'tbody-tr-attrs' },
   'b-table-simple': { 'table-variant': 'variant' },
+  'b-thead': { 'head-variant': 'variant' },
+  'b-tfoot': { 'foot-variant': 'variant' },
   'b-form-rating': { stars: 'length' },
   'b-card': { 'sub-title': 'subtitle', 'sub-title-tag': 'subtitle-tag', 'sub-title-text-variant': 'subtitle-text-variant' },
+  // The card parts dropped their header- / footer- / body- / title- prefixes.
+  'b-card-header': { header: 'text', 'header-tag': 'tag', 'header-bg-variant': 'bg-variant', 'header-border-variant': 'border-variant', 'header-text-variant': 'text-variant' },
+  'b-card-footer': { footer: 'text', 'footer-tag': 'tag', 'footer-bg-variant': 'bg-variant', 'footer-border-variant': 'border-variant', 'footer-text-variant': 'text-variant' },
+  'b-card-body': {
+    'body-tag': 'tag', 'body-bg-variant': 'bg-variant', 'body-border-variant': 'border-variant', 'body-text-variant': 'text-variant',
+    'sub-title': 'subtitle', 'sub-title-tag': 'subtitle-tag', 'sub-title-text-variant': 'subtitle-text-variant',
+  },
+  'b-card-title': { title: 'text', 'title-tag': 'tag' },
+  'b-card-sub-title': { 'sub-title': 'text', 'sub-title-tag': 'tag', 'sub-title-text-variant': 'text-variant' },
+  'b-card-text': { 'text-tag': 'tag' },
   'b-carousel': { 'label-next': 'controls-next-text', 'label-prev': 'controls-prev-text', 'label-goto-slide': 'indicators-button-label' },
+  'b-alert': { 'dismiss-label': 'close-label' },
+  'b-collapse': { appear: 'initial-animation' },
+  'b-dropdown-group': { 'header-classes': 'header-class' },
+  'b-button-group': { 'aria-role': 'role' },
+  'b-sidebar': { 'no-enforce-focus': 'no-trap', 'no-slide': 'no-animation', 'close-label': 'header-close-label' },
+  'b-skeleton-table': { 'hide-header': 'no-header' },
+  'b-popover': { content: 'body' },
+};
+
+// Props that put classes on the component's own element: BootstrapVueNext takes these as class.
+const BVN_CLASS_PROPS = {
+  'b-card-header': 'header-class',
+  'b-card-footer': 'footer-class',
+  'b-card-body': 'body-class',
+  'b-sidebar': 'sidebar-class',
+  'b-popover': 'custom-class',
+  'b-tooltip': 'custom-class',
+};
+
+// Props BootstrapVueNext dropped, with what to do instead. Raw-HTML props (html, *-html, html-field)
+// and the Vue Router link props are checked on every component further down.
+const POPPER_OPTS = 'Popper options are gone: pass Floating UI middleware with floating-middleware.';
+const POPOVER_GONE = {
+  disabled: 'gone: keep it from showing with v-model or manual.',
+  variant: 'gone: give it a class (or body-class / title-class) and style that.',
+  'fallback-placement': 'gone: Floating UI flips it on its own (no-flip turns that off).',
+};
+const RATING_ICON = 'gone (no icon components): draw the star in the default slot, which gets { isFilled, isHalf }.';
+const SORT_LOCALE = 'gone: sort with your own sort-compare function (an Intl.Collator, for example).';
+const TBODY_TRANSITION = "gone: BootstrapVueNext's table body has no transition.";
+const BVN_PROPS_GONE = {
+  'b-dropdown': {
+    block: 'no block prop: make the dropdown and its toggle full width with classes (toggle-class="w-100").',
+    'popper-opts': POPPER_OPTS,
+    'toggle-tag': 'gone: the toggle is always a <button>.',
+  },
+  'b-nav-item-dropdown': { 'popper-opts': POPPER_OPTS },
+  'b-dropdown-form': {
+    inline: 'Bootstrap 5 removed inline forms: lay the form out with flex utilities.',
+    disabled: 'gone: disable the controls inside the form.',
+  },
+  'b-form-input': { 'no-wheel': 'gone: to stop the mouse wheel changing a number, add @wheel="$event.target.blur()".' },
+  'b-form-file': { 'no-drop-placeholder': 'gone.', 'no-traverse': 'gone: check how dropped folders are handled.' },
+  'b-avatar': {
+    icon: 'gone (no icon components): put an icon in the default slot, e.g. <i class="bi bi-person"></i>.',
+    'badge-offset': 'gone: position the badge with CSS.',
+  },
+  'b-button-close': {
+    content: 'gone: .btn-close draws its own ×.',
+    'text-variant': 'gone: for a white × add class="btn-close-white" (or data-bs-theme="dark" on a parent).',
+  },
+  'b-popover': POPOVER_GONE,
+  'b-tooltip': POPOVER_GONE,
+  'b-form-rating': { 'icon-empty': RATING_ICON, 'icon-full': RATING_ICON, 'icon-half': RATING_ICON, 'icon-clear': 'gone: use the #icon-clear slot.' },
+  'b-table': {
+    'table-class': "not a <b-table> prop in BootstrapVueNext, which sets the table's classes itself: use class, which lands on the <table> unless responsive or sticky-header wraps it.",
+    'no-sort-reset': 'gone: check how header clicks change the sorting in BootstrapVueNext.',
+    'sort-compare-locale': SORT_LOCALE,
+    'sort-compare-options': SORT_LOCALE,
+    'filter-ignored-fields': 'gone: list the fields to search in filterable instead.',
+    'tbody-transition-props': TBODY_TRANSITION,
+    'tbody-transition-handlers': TBODY_TRANSITION,
+  },
+  'b-table-lite': { 'tbody-transition-props': TBODY_TRANSITION, 'tbody-transition-handlers': TBODY_TRANSITION },
+  'b-tbody': { 'tbody-transition-props': TBODY_TRANSITION, 'tbody-transition-handlers': TBODY_TRANSITION },
+  'b-sidebar': {
+    'z-index': 'gone: set z-index (or --bs-offcanvas-zindex) in CSS.',
+    'backdrop-variant': 'gone: style .offcanvas-backdrop (Sass: $offcanvas-backdrop-bg).',
+    'no-close-on-route-change': 'gone: check whether it should close on route changes, and hide it in a router hook if so.',
+    tag: 'gone.',
+    'header-tag': 'gone.',
+    'footer-tag': 'gone.',
+  },
+  'b-skeleton': {
+    type: 'gone: use <b-placeholder-button> for type="button"; the other types are plain placeholders.',
+    height: 'gone: set the height with style.',
+  },
+  'b-skeleton-table': { 'table-props': 'gone.' },
+};
+
+// Slots BootstrapVueNext dropped.
+const RATING_SLOT = 'gone: draw every star in the default slot, which gets { isFilled, isHalf }.';
+const BVN_SLOTS_GONE = {
+  'b-form-rating': { 'icon-empty': RATING_SLOT, 'icon-full': RATING_SLOT, 'icon-half': RATING_SLOT },
+};
+
+// Events BootstrapVueNext no longer emits.
+const BVN_EVENTS_GONE = {
+  'b-table': {
+    'sort-changed': 'gone: use @sorted, or watch v-model:sort-by (an array of { key, order }, not { sortBy, sortDesc }).',
+    refreshed: 'gone: run that code once your items provider has returned.',
+  },
+  'b-tabs': { changed: 'gone: watch the data you render the tabs from.' },
+  'b-tooltip': { enabled: 'gone.', disabled: 'gone.' },
+  'b-popover': { enabled: 'gone.', disabled: 'gone.' },
 };
 
 // BootstrapVue emitted change with the new value. BootstrapVueNext emits only update:modelValue, so a
@@ -440,7 +599,15 @@ const BVN_NOT_PORTED = {
   'b-input-group-addon': 'removed: put <b-input-group-text> directly inside <b-input-group>.',
 };
 
-const LINK_TAGS = new Set(['router-link', 'b-link', 'b-button', 'b-nav-item', 'b-dropdown-item', 'b-breadcrumb-item', 'b-list-group-item', 'b-badge', 'b-card-link', 'b-navbar-brand']);
+const LINK_TAGS = new Set(['router-link', 'b-link', 'b-button', 'b-nav-item', 'b-dropdown-item', 'b-breadcrumb-item', 'b-list-group-item', 'b-badge', 'b-card-link', 'b-navbar-brand', 'b-avatar']);
+const EXACT_GONE = 'Vue Router 4 removed exact matching; use exact-active-class or compare route.path.';
+const LINK_PROPS_GONE = {
+  exact: EXACT_GONE,
+  'exact-path': EXACT_GONE,
+  append: 'Vue Router 4 removed append; build the full path in to.',
+  event: 'Vue Router 4 removed event; navigate from your own handler with router.push().',
+  'exact-path-active-class': 'Vue Router 4 has no exact-path matching; use exact-active-class.',
+};
 const ICON_EXTRAS = new Set(['animation', 'rotate', 'flip-h', 'flip-v', 'scale', 'shift-h', 'shift-v', 'stacked', 'width', 'height']);
 
 // Script imports from 'bootstrap-vue'.
@@ -467,6 +634,9 @@ const CODE_FLAGS = [
   [/^[ \t]*filters\s*:\s*\{/gm, 'vue3', 'Vue 3 removed the filters option: move these to methods.'],
   [/\bVue\.component\(\s*['"][^'"]*['"]\s*,\s*B[A-Z]\w*/g, 'plugin-setup', 'Global BootstrapVue registration: in Vue 3 use app.component(), or auto-import with unplugin-vue-components + BootstrapVueNextResolver.'],
   [/(['"])bootstrap-vue\/(?!dist\/)[^'"]*\1/g, 'plugin-setup', 'Deep import from bootstrap-vue: there is no matching path in bootstrap-vue-next.'],
+  [/(?<![\w$.])(?:\$|jQuery)\([^;\n]*?\.(?:modal|tooltip|popover|collapse|dropdown|tab|toast|carousel|scrollspy|alert|button)\(/g, 'bootstrap-js', "jQuery Bootstrap plugin call: Bootstrap 5 has no jQuery plugins. Use the BootstrapVueNext component (v-model or a template ref), or Bootstrap 5's own API (e.g. Modal.getOrCreateInstance(el).show())."],
+  [/\b(?:from\s*|import\s*|require\(\s*)(['"])jquery\1/g, 'bootstrap-js', "jQuery: Bootstrap 5 doesn't use it, and the report suggests removing it from package.json; keep it only if this code still needs it."],
+  [/\b(?:from\s*|import\s*|require\(\s*)(['"])bootstrap(?:\/dist\/js\/[\w.-]+|\/js\/dist\/[\w/.-]+)?\1/g, 'bootstrap-js', "Bootstrap's own JavaScript: BootstrapVueNext doesn't need it. Remove it, unless markup outside your components uses data-bs-* attributes or code calls Bootstrap's API (bootstrap.Modal …)."],
 ];
 
 // ─── String and attribute helpers ────────────────────────────────────────────
@@ -1039,6 +1209,7 @@ function genericRules(t, ctx) {
   for (const a of t.live) {
     const m = /^v-b-(visible|hover)\b/.exec(a.name);
     if (m) ctx.flag('not-ported', `v-b-${m[1]}: not in BootstrapVueNext; use VueUse's ${m[1] === 'visible' ? 'useElementVisibility' : 'useElementHover'}.`);
+    tooltipModifiers(a, ctx);
   }
   if (t.name === 'template') {
     convertTemplateSlot(t, ctx);
@@ -1046,6 +1217,8 @@ function genericRules(t, ctx) {
     for (const a of t.live) {
       const m = /^(#|v-slot:)([\w-]+)$/.exec(a.name);
       const parent = m ? toKebab(t.ancestors().at(-1) ?? '') : '';
+      const gone = m && BVN_SLOTS_GONE[parent];
+      if (gone && Object.hasOwn(gone, m[2])) ctx.flag('verify-props', `<${parent}> slot ${m[2]}: ${gone[m[2]]}`);
       const table = BVN_SLOT_RENAMES[parent];
       if (!table || !Object.hasOwn(table, m[2])) continue;
       a.name = m[1] + table[m[2]];
@@ -1070,6 +1243,44 @@ function genericRules(t, ctx) {
       ctx.change('data-* → data-bs-*');
     }
   }
+}
+
+// Modifiers BootstrapVueNext's v-b-tooltip / v-b-popover read. It ignores the others, so BootstrapVue's
+// .d500, .o10, .topleft, .nofade, .html and .v-danger silently stop working.
+const TOOLTIP_MODIFIERS = new Set(['hover', 'focus', 'click', 'manual', 'top', 'bottom', 'left', 'right', 'show', 'inline', 'realtime', 'lazy', 'interactive', 'body', 'child']);
+const TOOLTIP_PLACEMENTS = {
+  topleft: 'top-start', topright: 'top-end', bottomleft: 'bottom-start', bottomright: 'bottom-end',
+  lefttop: 'left-start', leftbottom: 'left-end', righttop: 'right-start', rightbottom: 'right-end', auto: 'auto',
+};
+
+function tooltipModifiers(a, ctx) {
+  const m = /^v-b-(tooltip|popover)(?::([\w-]+))?((?:\.[\w-]+)*)$/.exec(a.name);
+  if (!m) return;
+  const [, kind, arg, modSrc] = m;
+  const ignored = [];
+  const options = [];
+  const gone = [];
+  for (const mod of modSrc.split('.').filter(Boolean)) {
+    // Tooltips are non-interactive by default in BootstrapVueNext.
+    if (TOOLTIP_MODIFIERS.has(mod) || (mod === 'noninteractive' && kind === 'tooltip')) continue;
+    ignored.push(`.${mod}`);
+    let n;
+    if ((n = /^d(\d+)$/.exec(mod))) options.push(`delay: ${n[1]}`);
+    else if ((n = /^d([sh])(\d+)$/.exec(mod))) options.push(`delay: { ${n[1] === 's' ? 'show' : 'hide'}: ${n[2]} }`);
+    else if ((n = /^o(-?\d+)$/.exec(mod))) options.push(`offset: ${n[1]}`);
+    else if (TOOLTIP_PLACEMENTS[mod]) options.push(`placement: '${TOOLTIP_PLACEMENTS[mod]}'`);
+    else if (mod === 'window' || mod === 'viewport') options.push("boundary: 'viewport'");
+    else if (mod === 'nofade') options.push('noFade: true');
+    else if (mod === 'noninteractive') options.push('noninteractive: true');
+    else gone.push(`.${mod}`);
+  }
+  if (!ignored.length && !arg) return;
+  const parts = [];
+  if (ignored.length) parts.push(`BootstrapVueNext's directive ignores ${ignored.join(' ')}`);
+  if (options.length) parts.push(`pass { ${options.join(', ')} } in its value instead`);
+  if (gone.length) parts.push(`${gone.join(' ')} ${gone.length > 1 ? 'have' : 'has'} no equivalent (there is no raw-HTML or variant option)`);
+  if (arg) parts.push(`the :${arg} container is gone too (use .body / .child, or teleportTo in the value)`);
+  ctx.flag('verify-props', `${a.name}: ${parts.join('; ')}.`);
 }
 
 function convertTemplateSlot(t, ctx) {
@@ -1111,13 +1322,29 @@ function componentRules(t, kebab, ctx) {
       ctx.change(`<${kebab}> @${from} → @${to}`);
     }
   }
+  if (BVN_CLASS_PROPS[kebab]) classPropToClass(t, BVN_CLASS_PROPS[kebab], kebab, ctx);
+  for (const [prop, msg] of Object.entries(BVN_PROPS_GONE[kebab] ?? {})) {
+    for (const a of t.byProp(prop)) ctx.flag('verify-props', `<${t.name}> ${a.name}: ${msg}`);
+  }
+  for (const [event, msg] of Object.entries(BVN_EVENTS_GONE[kebab] ?? {})) {
+    for (const a of t.byEvent(event)) ctx.flag('verify-props', `<${t.name}> ${a.name}: ${msg}`);
+  }
+  // BootstrapVueNext dropped every raw-HTML prop (migrate-to-vue3.mjs converts the modal's).
+  if (kebab.startsWith('b-') && kebab !== 'b-modal') {
+    for (const a of t.live) {
+      const { kind, prop } = attrInfo(a.name);
+      if ((kind !== 'static' && kind !== 'bind') || !/^(html|html-field|[\w-]+-html)$/.test(prop)) continue;
+      const instead = prop === 'html-field' ? 'options are text only (render the child components yourself for markup)' : 'put the markup in the matching slot';
+      ctx.flag('verify-props', `<${t.name}> ${a.name}: BootstrapVueNext has no raw-HTML props; ${instead}.`);
+    }
+  }
   if (BVN_TAG_RENAMES[kebab]) {
     t.newName = sameCase(t.name, BVN_TAG_RENAMES[kebab]);
     ctx.change(`<${kebab}> → <${BVN_TAG_RENAMES[kebab]}>`);
   }
   if (LINK_TAGS.has(kebab)) {
-    for (const a of [...t.byProp('exact'), ...t.byProp('exact-path')]) {
-      ctx.flag('router', `${a.name} on <${t.name}>: Vue Router 4 removed exact matching; use exact-active-class or compare route.path.`);
+    for (const [prop, msg] of Object.entries(LINK_PROPS_GONE)) {
+      for (const a of t.byProp(prop)) ctx.flag('router', `${a.name} on <${t.name}>: ${msg}`);
     }
   }
   switch (kebab) {
@@ -1143,6 +1370,7 @@ function componentRules(t, kebab, ctx) {
       if (kebab === 'b-card-img-lazy') lazyImage(t, kebab, ctx);
       break;
     case 'b-card':
+      cardOverlay(t, ctx);
       sidesToPlacement(t, 'img-', 'img-placement', kebab, ctx);
       break;
     case 'b-form-input':
@@ -1152,10 +1380,15 @@ function componentRules(t, kebab, ctx) {
         ctx.flag('verify-props', `<${t.name}> @change: BootstrapVueNext passes the browser's change event, not the value; use $event.target.value, or v-model.lazy with @update:model-value.`);
       }
       break;
-    case 'b-sidebar':
+    case 'b-sidebar': {
       sidebarPlacement(t, ctx);
       sidebarBackdrop(t, ctx);
-      ctx.flag('verify-props', '<b-sidebar> is now <b-offcanvas>: check width, shadow, bg-variant, sidebar-class and the default slot.');
+      const look = sidebarVariants(t, ctx);
+      ctx.flag('verify-props', `<b-sidebar> is now <b-offcanvas>: check width, shadow and the default slot.${look.length ? ` BootstrapVue's sidebar was ${look.join(' ')} by default; add class="${look.join(' ')}" to keep that look.` : ''}`);
+      break;
+    }
+    case 'b-avatar':
+      avatarBadge(t, ctx);
       break;
     case 'b-dropdown':
     case 'b-nav-item-dropdown':
@@ -1182,6 +1415,14 @@ function componentRules(t, kebab, ctx) {
       tableFlags(t, ctx);
       break;
     case 'b-alert':
+      for (const a of t.byProp('fade')) {
+        if (isStaticTrue(a)) {
+          t.remove(a);
+          ctx.change('<b-alert> fade removed (BootstrapVueNext alerts fade by default)');
+        } else {
+          ctx.flag('verify-props', `<${t.name}> ${a.name}: gone; BootstrapVueNext alerts fade unless no-fade is set.`);
+        }
+      }
       for (const ev of ['dismissed', 'dismiss-count-down']) {
         if (t.byEvent(ev).length) ctx.flag('verify-props', `<b-alert @${ev}>: check the event name and the countdown API in BootstrapVueNext.`);
       }
@@ -1192,6 +1433,15 @@ function componentRules(t, kebab, ctx) {
     case 'b-tooltip':
     case 'b-popover':
       if (t.has('triggers')) ctx.flag('verify-props', `<${t.name} triggers>: BootstrapVueNext uses different trigger props (e.g. click, manual); check yours.`);
+      // container was an element id; teleport-to takes a CSS selector.
+      for (const a of t.byProp('container')) {
+        if (attrInfo(a.name).kind === 'static' && a.value) {
+          Object.assign(a, { name: 'teleport-to', value: a.value.startsWith('#') ? a.value : `#${a.value}`, dirty: true });
+          ctx.change(`<${kebab}> container → teleport-to`);
+        } else {
+          ctx.flag('verify-props', `<${t.name}> ${a.name}: use teleport-to, which takes a CSS selector ("#id"), instead.`);
+        }
+      }
       break;
     case 'b-form':
       if (t.has('inline')) ctx.flag('bs5-css', '<b-form inline>: Bootstrap 5 removed inline forms; use the grid or flex utilities.');
@@ -1248,6 +1498,22 @@ function renameProp(t, from, to, kebab, ctx) {
     a.name = (info.kind === 'bind' ? bindPrefix(a.name) : '') + to + (info.mods.length ? '.' + info.mods.join('.') : '');
     a.dirty = true;
     ctx.change(`<${kebab}> ${from} → ${to}`);
+  }
+}
+
+// A prop that set classes on the component's own element (sidebar-class, custom-class…) → class.
+function classPropToClass(t, prop, kebab, ctx) {
+  for (const a of t.byProp(prop)) {
+    if (attrInfo(a.name).kind === 'static') {
+      t.remove(a);
+      if (a.value?.trim()) t.addClass(a.value.trim());
+    } else if (!t.live.some(x => /^(:|v-bind:)class$/.test(x.name))) {
+      Object.assign(a, { name: ':class', dirty: true });
+    } else {
+      ctx.flag('verify-props', `<${t.name}> ${a.name}: gone; merge it into :class.`);
+      continue;
+    }
+    ctx.change(`<${kebab}> ${prop} → class`);
   }
 }
 
@@ -1309,6 +1575,53 @@ function sidebarBackdrop(t, ctx) {
   if (!backdrop.length && !t.has('no-backdrop')) t.add('no-backdrop');
   if (!t.has('body-scrolling')) t.add('body-scrolling');
   ctx.change('<b-sidebar> → <b-offcanvas body-scrolling>, plus no-backdrop unless it had backdrop');
+}
+
+// BootstrapVue's sidebar was bg-light text-dark unless bg-variant / text-variant said otherwise.
+// BootstrapVueNext's offcanvas has neither prop: set values become classes, and the defaults it
+// would have used are returned for the review note.
+function sidebarVariants(t, ctx) {
+  const defaults = [];
+  for (const [prop, prefix, def] of [['bg-variant', 'bg', 'light'], ['text-variant', 'text', 'dark']]) {
+    const attrs = t.byProp(prop);
+    if (!attrs.length) defaults.push(`${prefix}-${def}`);
+    for (const a of attrs) {
+      if (attrInfo(a.name).kind === 'static' && a.value) {
+        t.remove(a);
+        t.addClass(`${prefix}-${a.value}`);
+        ctx.change(`<b-sidebar> ${prop} → class="${prefix}-${a.value}"`);
+      } else {
+        ctx.flag('verify-props', `<${t.name}> ${a.name}: gone; bind the ${prefix}-* class with :class instead.`);
+      }
+    }
+  }
+  return defaults;
+}
+
+// <b-card overlay> laid the body over the image; BootstrapVueNext's img-placement has an "overlay" value.
+function cardOverlay(t, ctx) {
+  const [a, ...more] = t.byProp('overlay');
+  if (!a) return;
+  if (more.length || t.has('img-placement') || Object.keys(IMG_SIDES).some(side => t.has(`img-${side}`)) || !isStaticTrue(a)) {
+    ctx.flag('verify-props', `<${t.name}> ${a.name}: BootstrapVueNext uses img-placement="overlay" instead.`);
+    return;
+  }
+  Object.assign(a, { name: 'img-placement', value: 'overlay', eq: '=', dirty: true });
+  ctx.change('<b-card> overlay → img-placement="overlay"');
+}
+
+// <b-avatar badge-top badge-left> → badge-placement. Both default to BootstrapVue's corner, bottom-end.
+function avatarBadge(t, ctx) {
+  const attrs = [...t.byProp('badge-top'), ...t.byProp('badge-left')];
+  if (!attrs.length) return;
+  if (t.has('badge-placement') || !attrs.every(isStaticTrue)) {
+    ctx.flag('verify-props', `<${t.name}> ${attrs.map(a => a.name).join(' ')}: BootstrapVueNext uses badge-placement ("top-start", "top-end", "bottom-start" or "bottom-end") instead.`);
+    return;
+  }
+  const placement = `${t.has('badge-top') ? 'top' : 'bottom'}-${t.has('badge-left') ? 'start' : 'end'}`;
+  attrs.forEach(a => t.remove(a));
+  t.add('badge-placement', placement);
+  ctx.change('<b-avatar> badge-top / badge-left → badge-placement');
 }
 
 // BootstrapVue's dropdown direction props → BootstrapVueNext's placement (a Floating UI placement).
@@ -1384,7 +1697,7 @@ function tableFlags(t, ctx) {
     ctx.flag('table', '<b-table> sorting: BootstrapVueNext binds v-model:sort-by as an array of { key, order: "asc" | "desc" }; sort-desc is gone.');
   }
   if (t.has('selectable') || t.byEvent('row-selected').length) {
-    ctx.flag('table', '<b-table selectable>: the selection API changed (selected rows are bound with v-model); check select-mode and @row-selected.');
+    ctx.flag('table', '<b-table selectable>: the selection API changed: bind the selected rows with v-model:selected-items. @row-selected now gets one row at a time (and @row-unselected fires on deselect), not the array of selected rows.');
   }
   if (['api-url', 'no-provider-paging', 'no-provider-sorting', 'no-provider-filtering', 'no-local-sorting'].some(p => t.has(p))) {
     ctx.flag('table', '<b-table> provider props: items-provider functions moved to a separate provider prop; check paging, sorting and filtering.');
@@ -1538,6 +1851,12 @@ function transformScript(src, fc) {
   src = src.replace(new RegExp(`\\b(?:Vue|app)\\.use\\(\\s*(?:${pluginNames.join('|')})\\b`, 'g'), m =>
     fc.flag('plugin-setup', 'BootstrapVue plugins are gone: use app.use(createBootstrap()) from bootstrap-vue-next (see the setup snippet above).') + m);
 
+  // Selectors for Bootstrap's data attributes follow the data-bs-* rename made in templates.
+  src = mapStringLiterals(src, s => s.replace(/\[\s*data-(toggle|dismiss|ride|spy|slide|slide-to)(?=\s*[\]=~|^$*])/g, (all, name) => {
+    fc.change('[data-*] selector in a string → [data-bs-*]');
+    return all.replace(`data-${name}`, `data-bs-${name}`);
+  }));
+
   // Flags raised inside a value are placed in front of its key.
   const keyCtx = fc.scoped();
   src = mapKeyedClasses(src, keyCtx, () => keyCtx.pending.splice(0).join(''));
@@ -1613,7 +1932,55 @@ function drawsCheckPseudo(src, index) {
 
 const CHECK_PSEUDO_MSG = 'Selector .custom-control-label::before / ::after: Bootstrap 5 draws checkboxes, radios and switches on .form-check-input itself, so ::before / ::after styles on the label do nothing. Left unchanged: rewrite them for .form-check-input (e.g. .form-check-input:checked { background-color: …; border-color: … }) and rename anything else in the rule to .form-check-label.';
 
+// Vue 2's deep selectors (>>>, /deep/, ::v-deep) are deprecated in Vue 3, which takes the part of the
+// selector that reaches into child components as :deep(…).
+const DEEP_RE = /(>>>|\/deep\/|::v-deep)(\()?/g;
+
+function inComment(src, index) {
+  if (src.lastIndexOf('/*', index) > src.lastIndexOf('*/', index)) return true;
+  return /(^|[^:])\/\//.test(src.slice(src.lastIndexOf('\n', index) + 1, index));
+}
+
+function deepSelectors(src, fc) {
+  let out = '';
+  let last = 0;
+  for (const m of src.matchAll(DEEP_RE)) {
+    const at = m.index;
+    if (at < last || inComment(src, at) || !inSelector(src, at)) continue;
+    let end = at + m[0].length;
+    // ::v-deep(.x) is :deep(.x) under its old name.
+    if (m[2]) {
+      out += src.slice(last, at) + ':deep(';
+      last = end;
+      fc.change('::v-deep(…) → :deep(…)');
+      continue;
+    }
+    // As a combinator it applies to the rest of the selector, up to the next { or ,.
+    let depth = 0;
+    while (end < src.length && (depth > 0 || !'{,'.includes(src[end]))) {
+      if (src[end] === '(') depth++;
+      else if (src[end] === ')') depth--;
+      end++;
+    }
+    const rest = src.slice(at + m[0].length, end);
+    const inner = rest.trim();
+    if (!inner) {
+      out += src.slice(last, at) + fc.flag('vue3', `${m[1]} with nothing after it (nested rules): Vue 3 uses :deep(<selector>); wrap the nested selectors in :deep() by hand.`);
+      last = at;
+      continue;
+    }
+    let start = at;
+    while (start > last && /[ \t]/.test(src[start - 1])) start--;
+    const before = src.slice(selectorStart(src, at), at).trim();
+    out += src.slice(last, before ? start : at) + (before ? ' ' : '') + `:deep(${inner})` + rest.slice(rest.trimEnd().length);
+    last = end;
+    fc.change(`${m[1]} → :deep()`);
+  }
+  return out + src.slice(last);
+}
+
 function transformStyle(src, fc, lang) {
+  src = deepSelectors(src, fc);
   // Tooltip and popover arrows: .tooltip .arrow → .tooltip .tooltip-arrow, also in nested Sass.
   // A bare .arrow outside a tooltip or popover is your own class and stays.
   src = src.replace(/(?<![\w$@.\-\\])\.arrow(?![\w-])/g, (all, offset, whole) => {
@@ -1639,14 +2006,21 @@ function transformStyle(src, fc, lang) {
     return `select.form-select${size}`;
   });
 
+  // BootstrapVue wrapped each .toast in a .b-toast; BootstrapVueNext renders the .toast alone.
+  src = src.replace(/\.b-toast(?:\s*>\s*|\s+)\.toast(?![\w-])/g, (all, offset, whole) => {
+    if (!inSelector(whole, offset)) return all;
+    fc.change('selector .b-toast .toast → .toast');
+    return '.toast';
+  });
+
   // Selectors aimed at renamed Bootstrap classes follow the rename. Classes kept as hooks stay.
   // A class right after a word, ] or ) (a.text-right, .btn.close) counts only in a selector, so file
-  // names and numbers in declarations are left alone.
+  // names and numbers in declarations are left alone. BootstrapVue's own classes count only there.
   src = src.replace(/(?<![$@.\-\\])\.(-?[A-Za-z_][\w-]*)/g, (all, tok, offset, whole) => {
     if (/[\w\])*]/.test(whole[offset - 1] ?? '') && !inSelector(whole, offset)) return all;
-    const r = mapClassToken(tok);
+    const r = mapClassToken(tok) ?? (inSelector(whole, offset) ? mapBvClass(tok) : null);
     if (!r || r.keep || r.to === tok) return all;
-    if (r.flag) return fc.flag('bs5-css', `Selector ${r.flag}`) + all;
+    if (r.flag) return fc.flag(r.rule ?? 'bs5-css', `Selector ${r.flag}`) + all;
     if (/^custom-(control|checkbox|radio|switch)/.test(tok) && drawsCheckPseudo(whole, offset)) {
       return (tok === 'custom-control-label' ? fc.flag('bs5-css', CHECK_PSEUDO_MSG) : '') + all;
     }
@@ -2076,10 +2450,12 @@ const RULES = [
   ['table', 'BTable', 'Sorting, selection and provider APIs changed.'],
   ['verify-props', 'Props and events to check', 'Renamed or reworked in BootstrapVueNext: compare with the component docs for your version.'],
   ['bs5-css', 'Bootstrap 5 markup', 'Classes and layouts Bootstrap 5 removed or restructured.'],
+  ['bv-css', 'BootstrapVue classes in your CSS', "Rules aimed at classes BootstrapVue rendered (.b-sidebar-*, .b-toast-*, .b-table-*…) that BootstrapVueNext doesn't render, so they no longer match."],
+  ['bootstrap-js', "jQuery and Bootstrap's JavaScript", "Bootstrap 5 dropped jQuery, and BootstrapVueNext doesn't need Bootstrap's own JavaScript."],
   ['icons', 'Icons', 'What the bootstrap-icons conversion could not carry over.'],
   ['slots', 'Slot syntax', 'Vue 3 only supports v-slot / #name.'],
   ['vue3', 'Vue 3', 'Vue 2 APIs that Vue 3 removed.'],
-  ['router', 'Vue Router 4', 'Vue Router 4 dropped exact / exact-path.'],
+  ['router', 'Vue Router 4', 'Vue Router 4 dropped exact, exact-path, append, event and exact-path-active-class on links.'],
   ['scss', 'Sass', 'Functions, mixin arguments and variables Bootstrap 5 removed or renamed.'],
   ['skipped', 'Skipped', 'Not converted at all.'],
 ];

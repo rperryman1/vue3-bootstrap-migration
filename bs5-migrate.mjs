@@ -24,7 +24,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 
 // ─── Bootstrap 4 → 5 classes ─────────────────────────────────────────────────
 
@@ -32,7 +32,9 @@ const VERSION = '1.0.1';
 // old class stays next to them as a hook for your own CSS (Bootstrap 5 no longer styles it).
 // selector: false: renamed in markup, but your CSS rules for the old class are flagged instead of
 // renamed, because the new class is a general utility that is used elsewhere too.
+// cssNote: CSS rules for the old class are renamed and flagged with this note.
 const CLASS_EXACT = {
+  'text-muted': { to: 'text-body-secondary' },
   'dropright': { to: 'dropend' },
   'dropleft': { to: 'dropstart' },
   'no-gutters': { to: 'g-0' },
@@ -61,7 +63,11 @@ const CLASS_EXACT = {
   'font-weight-lighter': { to: 'fw-lighter' },
   'font-italic': { to: 'fst-italic' },
   'text-monospace': { to: 'font-monospace' },
-  'close': { to: 'btn-close', note: '.btn-close draws its own icon: remove the &times; content inside it.' },
+  'close': {
+    to: 'btn-close',
+    note: '.btn-close draws its own icon: remove the &times; content inside it.',
+    cssNote: '.btn-close draws an SVG background image, so color, font-size and text-shadow no longer change it: use opacity, filter or the --bs-btn-close-* variables.',
+  },
   'btn-block': { to: 'w-100', keep: true },
   'rounded-sm': { to: 'rounded-1' },
   'rounded-lg': { to: 'rounded-3' },
@@ -105,9 +111,12 @@ const FAMILIES = [
   [/^flex-grow-/, /^flex-grow-/],
 ];
 
-const VARIANT_RE = /^badge-(primary|secondary|success|danger|warning|info|light|dark)$/;
+const VARIANT = 'primary|secondary|success|danger|warning|info|light|dark';
+const VARIANT_RE = new RegExp(`^badge-(${VARIANT})$`);
+const negativeNote = cls => `.${cls}: negative margins need $enable-negative-margins: true in Bootstrap 5.`;
 
-// Returns { to, keep?, note? } for a rename, { flag } for manual work, or null.
+// Returns { to, keep?, note?, cssNote?, selector? } for a rename ({ to: tok, note } when the class
+// stays but needs a note), { flag } for manual work, or null.
 function mapClassToken(tok) {
   if (Object.hasOwn(CLASS_EXACT, tok)) return CLASS_EXACT[tok];
   if (Object.hasOwn(CLASS_MANUAL, tok)) return { flag: `.${tok} is gone in Bootstrap 5: ${CLASS_MANUAL[tok]}` };
@@ -115,9 +124,13 @@ function mapClassToken(tok) {
   // ml-3 → ms-3, pr-md-0 → pe-md-0, ml-auto → ms-auto. A bare "ml-" is a prefix built on at runtime.
   if ((m = /^([mp])([lr])-((?:sm|md|lg|xl)-)?(n?[0-5]|auto)?$/.exec(tok))) {
     const to = `${m[1]}${m[2] === 'l' ? 's' : 'e'}-${m[3] ?? ''}${m[4] ?? ''}`;
-    const note = m[4]?.startsWith('n') ? `.${to}: negative margins need $enable-negative-margins: true in Bootstrap 5.` : undefined;
-    return { to, note };
+    return { to, note: m[4]?.startsWith('n') ? negativeNote(to) : undefined };
   }
+  if (/^m[tbxy]?-((?:sm|md|lg|xl)-)?n[1-5]$/.test(tok)) return { to: tok, note: negativeNote(tok) };
+  if ((m = /^order-((?:sm|md|lg|xl)-)?([6-9]|1[0-2])$/.exec(tok))) {
+    return { flag: `.${tok} is gone in Bootstrap 5, which only has order-0 to order-5, order-first and order-last: renumber, or use order-last.` };
+  }
+  if ((m = /^bs-(tooltip|popover)-(left|right)$/.exec(tok))) return { to: `bs-${m[1]}-${m[2] === 'left' ? 'start' : 'end'}` };
   if ((m = /^(float|text)-((?:sm|md|lg|xl)-)?(left|right)$/.exec(tok))) return { to: `${m[1]}-${m[2] ?? ''}${m[3] === 'left' ? 'start' : 'end'}` };
   if ((m = /^(border|rounded)-(left|right)(-0)?$/.exec(tok))) return { to: `${m[1]}-${m[2] === 'left' ? 'start' : 'end'}${m[3] ?? ''}` };
   if ((m = /^dropdown-menu-((?:sm|md|lg|xl)-)?(left|right)$/.exec(tok))) return { to: `dropdown-menu-${m[1] ?? ''}${m[2] === 'left' ? 'start' : 'end'}` };
@@ -140,9 +153,12 @@ function mapClassList(str, ctx) {
   const parts = core.split(/(\s+)/);
   const plan = parts.filter((_, i) => i % 2 === 0).map(tok => ({ tok, r: mapClassToken(tok) }));
   if (!plan.some(p => p.r)) return str;
+  // .sr-only.sr-only-focusable is .visually-hidden-focusable alone: Bootstrap 5's .visually-hidden
+  // would keep the element hidden while it has focus.
+  if (plan.some(p => p.tok === 'sr-only-focusable')) plan.filter(p => p.tok === 'sr-only').forEach(p => (p.r = { to: '' }));
 
   // Classes that stay as written, and the utility families they already set.
-  const own = plan.filter(p => !p.r || p.r.flag || p.r.keep).map(p => p.tok);
+  const own = plan.filter(p => !p.r || p.r.flag || p.r.keep || p.r.to === p.tok).map(p => p.tok);
   const ownFamilies = new Set(FAMILIES.flatMap(([, sets], f) => (own.some(c => sets.test(c)) ? [f] : [])));
   const added = [];
   for (const p of plan) {
@@ -152,6 +168,7 @@ function mapClassList(str, ctx) {
       continue;
     }
     if (p.r.note) ctx.flag('bs5-css', p.r.note);
+    if (p.r.to === p.tok) continue;
     p.out = p.r.keep ? [{ cls: p.tok }] : [];
     for (const cls of p.r.to.split(' ').filter(Boolean)) {
       const family = familyOf(cls);
@@ -181,6 +198,104 @@ function mapClassList(str, ctx) {
   const body = removed ? parts.filter((p, i) => i % 2 === 0 && p).join(' ') : parts.join('');
   return lead + body + trail;
 }
+
+// ─── Bootstrap 4 → 5 Sass ────────────────────────────────────────────────────
+// Checked against the Sass sources of Bootstrap 4.6.2 and 5.3.
+
+// Variables Bootstrap 5 renamed without changing what they do.
+const SASS_VAR_RENAMES = {
+  'yiq-text-dark': 'color-contrast-dark',
+  'yiq-text-light': 'color-contrast-light',
+  'enable-prefers-reduced-motion-media-query': 'enable-reduced-motion',
+  'enable-pointer-cursor-for-buttons': 'enable-button-pointers',
+  'enable-responsive-font-sizes': 'enable-rfs',
+  'label-margin-bottom': 'form-label-margin-bottom',
+  'form-check-inline-margin-x': 'form-check-inline-margin-end',
+  'breadcrumb-item-padding': 'breadcrumb-item-padding-x',
+  'blockquote-small-color': 'blockquote-footer-color',
+  'blockquote-small-font-size': 'blockquote-footer-font-size',
+  'rounded-pill': 'border-radius-pill',
+};
+
+// Every other Bootstrap 4 variable that Bootstrap 5.3 no longer has, with a hint. Overriding one
+// silently does nothing in Bootstrap 5, and reading one fails to compile.
+const SASS_VAR_REMOVED = [
+  [/^custom-(select|control|checkbox|radio|switch|file|range|forms)/, 'was removed: Bootstrap 5 rebuilt the custom forms as .form-select, .form-check, .form-switch, .form-range and .form-control[type=file], with $form-select-*, $form-check-*, $form-switch-* and $form-range-* variables under new names.'],
+  [/^yiq-contrasted-threshold$/, 'was removed: Bootstrap 5 uses $min-contrast-ratio, a WCAG contrast ratio (default 4.5), not a 0–255 brightness threshold, so pick a new value.'],
+  [/^(theme-color-interval|(alert|table)-(bg|border|color)-level)$/, 'was removed with theme-color-level(): Bootstrap 5 mixes colors by percentage ($alert-bg-scale, $table-bg-scale, tint-color(), shade-color()).'],
+  [/^display[1-4]-(size|weight)$/, 'was removed: use the $display-font-sizes map and $display-font-weight.'],
+  [/^embed-responsive-aspect-ratios$/, 'is now $aspect-ratios, a map of name → percentage ("16x9": calc(9 / 16 * 100%)).'],
+  [/^(jumbotron-(bg|color|padding)|card-columns-(count|gap|margin)|card-deck-margin|pre-scrollable-max-height|form-group-margin-bottom|form-grid-gutter-width|btn-block-spacing-y|nav-divider-(color|margin-y))$/, 'was removed along with the component it styled.'],
+  [/^close-(color|font-size|font-weight|text-shadow)$/, 'was removed: the close button is now .btn-close, styled by $btn-close-color, $btn-close-bg, $btn-close-opacity and related variables.'],
+  [/^table-(dark-[\w-]+|head-(bg|color))$/, 'was removed: use the .table-dark / .table-light variants, or table-variant().'],
+  [/^table-cell-padding(-sm)?$/, 'was split into $table-cell-padding-y / -x (and -y-sm / -x-sm).'],
+  [/^(input|input-btn|btn)-line-height-(sm|lg)$/, 'was removed: small and large controls use the normal line height in Bootstrap 5.'],
+  [/^(form-check-input-(gutter|margin-x|margin-y)|form-check-inline-input-margin-x)$/, 'was removed: checks were rebuilt; see $form-check-padding-start, $form-check-input-width and $form-check-inline-margin-end.'],
+  [/^badge-(pill-[\w-]+|focus-width|transition)$/, 'was removed: .badge-pill and the badge hover/focus styles are gone.'],
+  [/^enable-print-styles$/, 'was removed: the .d-print-* classes are always generated.'],
+  [/^enable-hover-media-query$/, 'was removed (it had no effect since Bootstrap 4.0).'],
+  [/^emphasized-link-hover-darken-percentage$/, 'was removed: .text-* utilities no longer darken links on hover; the .link-* classes do ($link-shade-percentage).'],
+  [/^(kbd-box-shadow|pagination-line-height|navbar-nav-scroll-max-height|print-page-size|print-body-min-width)$/, 'was removed in Bootstrap 5.'],
+  [/^(displays|overflows|positions|sizes|user-selects)$/, 'was removed: Bootstrap 5 generates utilities from the $utilities map (ignore this if the variable is your own).'],
+  [/^text-muted$/, 'is deprecated in Bootstrap 5.3: it is now var(--bs-secondary-color), so setting it no longer changes .text-muted and Sass color functions on it fail. Use $body-secondary-color.'],
+];
+
+// Maps Bootstrap 4 merged with its defaults (map-merge) and Bootstrap 5 replaces outright.
+const SASS_MERGED_MAPS = ['theme-colors', 'colors', 'grays', 'spacers', 'form-validation-states'];
+
+// Mixins Bootstrap 5 renamed, same arguments.
+const SASS_MIXIN_RENAMES = {
+  'sr-only': 'visually-hidden',
+  'sr-only-focusable': 'visually-hidden-focusable',
+  'border-left-radius': 'border-start-radius',
+  'border-right-radius': 'border-end-radius',
+  'border-top-left-radius': 'border-top-start-radius',
+  'border-top-right-radius': 'border-top-end-radius',
+  'border-bottom-left-radius': 'border-bottom-start-radius',
+  'border-bottom-right-radius': 'border-bottom-end-radius',
+  'caret-left': 'caret-start',
+  'caret-right': 'caret-end',
+  'responsive-font-size': 'font-size',
+};
+
+// Bootstrap 4's hover mixins, as the selectors they wrapped their content in.
+const SASS_HOVER_MIXINS = {
+  'hover': '&:hover',
+  'hover-focus': '&:hover, &:focus',
+  'plain-hover-focus': '&, &:hover, &:focus',
+  'hover-focus-active': '&:hover, &:focus, &:active',
+};
+
+const SASS_MIXIN_REMOVED = {
+  'float-left': 'removed: write float: left (the .float-start class still exists).',
+  'float-right': 'removed: write float: right (the .float-end class still exists).',
+  'float-none': 'removed: write float: none.',
+  'text-hide': 'removed: hide the text another way.',
+  'invisible': 'removed: write visibility: hidden / visible.',
+  'img-retina': 'removed: use image-set() or srcset.',
+  'nav-divider': 'removed: use a border, or a .dropdown-divider element.',
+  'form-control-focus': 'removed: copy the focus styles you need from $input-focus-border-color and $input-focus-box-shadow.',
+  'bg-variant': 'removed: set background-color, or use the .bg-* utilities.',
+  'bg-gradient-variant': 'removed: use .bg-gradient with a .bg-* class.',
+  'text-emphasis-variant': 'removed: set color, or use the .text-* / .link-* utilities.',
+  'badge-variant': 'removed with the .badge-* colors: use .text-bg-*, or set color and background-color.',
+  'table-row-variant': 'replaced by table-variant($state, $background), which sets the table CSS variables.',
+  'size': 'removed: write width and height.',
+  'make-container-max-widths': 'removed: Bootstrap 5 sets max-widths in the container classes; use make-container() with your own media queries.',
+  'alert-variant': 'deprecated in Bootstrap 5.3 (removed in 6): alert colors are CSS variables now; set --bs-alert-color, --bs-alert-bg, --bs-alert-border-color and --bs-alert-link-color instead.',
+  'list-group-item-variant': 'deprecated in Bootstrap 5.3 (removed in 6): list group variants are CSS variables now; set --bs-list-group-color, --bs-list-group-bg, --bs-list-group-border-color and the --bs-list-group-action-* / --bs-list-group-active-* variables instead.',
+};
+
+// Bootstrap 4 partials that Bootstrap 5 does not have.
+const BS_PARTIALS_REMOVED = {
+  'code': 'merged into reboot: remove this import.',
+  'custom-forms': 'merged into forms: import forms instead.',
+  'input-group': 'moved to forms/input-group, which forms imports: import forms instead.',
+  'jumbotron': 'the jumbotron was removed: remove this import.',
+  'media': 'the media object was removed: remove this import.',
+  'print': 'print styles were removed: remove this import.',
+};
+const BS5_MIXIN_FILES = new Set(['alert', 'backdrop', 'banner', 'border-radius', 'box-shadow', 'breakpoints', 'buttons', 'caret', 'clearfix', 'color-mode', 'color-scheme', 'container', 'deprecate', 'forms', 'gradients', 'grid', 'image', 'list-group', 'lists', 'pagination', 'reset-text', 'resize', 'table-variants', 'text-truncate', 'transition', 'utilities', 'visually-hidden']);
 
 // ─── BootstrapVue → BootstrapVueNext ─────────────────────────────────────────
 // BootstrapVueNext is pre-1.0 and has renamed things between minor releases. These tables follow
@@ -593,7 +708,7 @@ function transformTemplate(src, fc) {
   src = wrapSlotElements(src, fc);
   src = renameClosingTags(src, fc.opts);
   src = src.replace(TAG_RE, (all, name, attrSrc, trail, self, offset, whole) =>
-    processTag(all, name, attrSrc, trail, self === '/', fc, () => openElements(whole, offset)));
+    processTag(all, name, attrSrc, trail, self === '/', fc, () => openElements(whole, offset), { src: whole, end: offset + all.length }));
   return src.replace(/\{\{([\s\S]*?)\}\}/g, (all, expr) =>
     (hasFilter(expr) ? fc.flag('vue3', 'Vue 3 removed filters ({{ value | filter }}): call a method instead.') : '') + all);
 }
@@ -704,14 +819,73 @@ function renameClosingTags(src, opts) {
   return src;
 }
 
-function processTag(all, name, attrSrc, trail, self, fc, ancestors) {
+function processTag(all, name, attrSrc, trail, self, fc, ancestors, pos) {
   const t = new Tag(name, attrSrc, trail, self);
   t.ancestors = ancestors;
+  t.pos = pos;
   const ctx = fc.scoped();
   const kebab = toKebab(name);
   componentRules(t, kebab, ctx);
+  elementRules(t, kebab, ctx);
   genericRules(t, ctx);
   return ctx.pending.join('') + (t.changed ? t.toString() : all);
+}
+
+// Elements whose Bootstrap 5 class depends on the tag they are on. Runs before the class renames.
+const INLINE_TAGS = new Set(['small', 'span', 'em', 'strong', 'i', 'b', 'a', 'label', 'code', 'abbr', 'cite', 'mark', 'u', 's', 'sub', 'sup']);
+const LINK_COMPONENTS = new Set(['router-link', 'nuxt-link', 'b-link']);
+// Labels with these classes are spaced by their own component (or hidden), so they get no .form-label.
+const LABEL_SKIP = /^(form-label|form-check-label|col-form-label(-sm|-lg)?|input-group-text|btn(-.+)?|sr-only(-focusable)?|visually-hidden(-focusable)?|custom-.+|form-check.*|form-switch|nav-link|navbar-text|dropdown-item(-text)?|list-group-item.*|page-link|badge|m[by]?-.+)$/;
+const NAVBAR_MSG = '.navbar: Bootstrap 5 navbars have no side padding of their own and expect a .container or .container-fluid inside. Wrap the navbar\'s content in <div class="container-fluid">, or set $navbar-padding-x: 1rem.';
+
+function swapClasses(a, re, to, label, ctx) {
+  const value = a.value.replace(re, to);
+  if (value === a.value) return;
+  Object.assign(a, { value, dirty: true });
+  ctx.change(label);
+}
+
+function elementRules(t, kebab, ctx) {
+  const cls = t.live.find(a => a.name === 'class' && a.value !== undefined);
+  const list = cls ? cls.value.split(/\s+/).filter(Boolean) : [];
+  const bound = t.live.some(a => /^(:|v-bind:)class$/.test(a.name));
+  // Bootstrap 5 styles selects with .form-select; .form-control on a <select> loses the arrow.
+  if (t.name === 'select' && cls) {
+    swapClasses(cls, /(^|\s)form-control(-sm|-lg)?(?=\s|$)/g, '$1form-select$2', '<select class="form-control"> → form-select', ctx);
+  }
+  // Bootstrap 4 gave every <label> margin-bottom: .5rem; Bootstrap 5 only gives it to .form-label.
+  if (t.name === 'label' && !bound && !list.some(c => LABEL_SKIP.test(c))) {
+    t.addClass('form-label', true);
+    ctx.change('<label> + form-label (labels lost their bottom margin)');
+  }
+  // .form-text no longer sets display: block, so on an inline element its top margin did nothing.
+  if (INLINE_TAGS.has(t.name) && list.includes('form-text') && !bound && !list.some(c => /^d-/.test(c))) {
+    t.addClass('d-block');
+    ctx.change('inline .form-text + d-block');
+  }
+  // .text-primary etc. no longer darken links on hover; the .link-* classes do.
+  if ((t.name === 'a' || LINK_COMPONENTS.has(kebab)) && cls && !list.some(c => /^btn(-|$)/.test(c))) {
+    swapClasses(cls, new RegExp(`(^|\\s)text-(${VARIANT})(?=\\s|$)`, 'g'), '$1link-$2', 'link .text-* → .link-* (hover color)', ctx);
+  }
+  if (!isComponentTag(t.name) && list.includes('navbar') && !t.self && t.pos && lacksContainer(t.pos.src, t.pos.end, t.name)) {
+    ctx.flag('bs5-css', NAVBAR_MSG);
+  }
+}
+
+// True when a navbar's first child is plain content rather than a container. Components, <template>
+// and children with a bound class are given the benefit of the doubt.
+function lacksContainer(src, from, name) {
+  const close = findElementEnd(src, from, name);
+  if (!close) return false;
+  const inner = src.slice(from, close.start).replace(SENTINEL_RE, '').replace(/<!--[\s\S]*?-->/g, '').trimStart();
+  if (!inner) return false;
+  const m = new RegExp(`^${TAG_RE.source}`).exec(inner);
+  if (!m) return true;
+  if (m[1] === 'template' || isComponentTag(m[1])) return false;
+  const attrs = parseAttrs(m[2]);
+  if (attrs.some(a => /^(:|v-bind:)class$/.test(a.name))) return false;
+  const classes = attrs.find(a => a.name === 'class')?.value?.split(/\s+/) ?? [];
+  return !classes.some(c => /^container(-fluid|-sm|-md|-lg|-xl|-xxl)?$/.test(c));
 }
 
 function genericRules(t, ctx) {
@@ -762,7 +936,14 @@ function genericRules(t, ctx) {
   }
   // Bootstrap's own JavaScript API (data-toggle etc.) on plain elements is data-bs-* in Bootstrap 5.
   if (!isComponent && t.live.some(a => /^(:|v-bind:)?data-(toggle|dismiss|ride|spy|slide|slide-to)$/.test(a.name))) {
+    // Bootstrap 5 has no buttons plugin, so data-toggle="buttons" is flagged and left as it is.
+    const buttons = t.live.find(a => a.name === 'data-toggle' && a.value === 'buttons');
+    const classes = t.live.find(a => a.name === 'class')?.value?.split(/\s+/) ?? [];
+    if (buttons && !classes.includes('btn-group-toggle')) {
+      ctx.flag('bs5-css', 'data-toggle="buttons": Bootstrap 5 has no buttons plugin; use <input type="checkbox|radio" class="btn-check"> followed by <label class="btn">.');
+    }
     for (const a of t.live) {
+      if (a === buttons) continue;
       const m = /^(:|v-bind:)?data-(toggle|target|dismiss|ride|slide|slide-to|parent|spy|offset|placement|content|trigger|container|backdrop|keyboard|interval|boundary|display|reference|html|delay|animation|focus)$/.exec(a.name);
       if (!m) continue;
       a.name = `${m[1] ?? ''}data-bs-${m[2]}`;
@@ -1127,21 +1308,139 @@ function transformScript(src, fc) {
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
+// Start of the selector-list item (or declaration) around src[index].
+function selectorStart(src, index) {
+  let i = index - 1;
+  while (i >= 0 && !'{};,'.includes(src[i])) i--;
+  return i + 1;
+}
+
+// True when src[index] is in a selector rather than a declaration or at-rule: the next { } or ; is a {.
+function inSelector(src, index) {
+  let i = index;
+  while (i < src.length && !'{};'.includes(src[i])) i++;
+  return src[i] === '{' && !/^\s*@/.test(src.slice(selectorStart(src, index), index));
+}
+
+// Body of the block whose { is at src[open].
+function blockBody(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) return src.slice(open + 1, i);
+  }
+  return src.slice(open + 1);
+}
+
+// Selectors of the blocks still open at src[index], outermost first (for nested Sass).
+function enclosingSelectors(src, index) {
+  const stack = [];
+  let start = 0;
+  for (let i = 0; i < index; i++) {
+    if (src[i] === '{') {
+      stack.push(src.slice(start, i));
+      start = i + 1;
+    } else if (src[i] === '}') {
+      stack.pop();
+      start = i + 1;
+    } else if (src[i] === ';') {
+      start = i + 1;
+    }
+  }
+  return stack;
+}
+
+// Bootstrap 4 drew custom checkboxes, radios and switches with .custom-control-label::before and
+// ::after. Bootstrap 5 draws them on .form-check-input, so such a rule renamed to .form-check-label
+// would style nothing. True when the selector around src[index] is one of those rules.
+const PSEUDO_TAIL = String.raw`(?:(?::(?!:)[\w-]+(?:\([^)]*\))?)|\.[\w-]+|\[[^\]]*\])*::?(?:before|after)\b`;
+const LABEL_PSEUDO_RE = new RegExp(String.raw`\.custom-control-label` + PSEUDO_TAIL);
+const NESTED_PSEUDO_RE = new RegExp(String.raw`(^|[\s;{}])&` + PSEUDO_TAIL);
+
+function drawsCheckPseudo(src, index) {
+  const start = selectorStart(src, index);
+  let end = index;
+  while (end < src.length && !'{};,'.includes(src[end])) end++;
+  const text = src.slice(start, end);
+  if (!/\.custom-control-label(?![\w-])/.test(text)) return false;
+  if (LABEL_PSEUDO_RE.test(text)) return true;
+  if (!/\.custom-control-label\s*$/.test(text)) return false;
+  let open = end;
+  while (open < src.length && !'{};'.includes(src[open])) open++;
+  return src[open] === '{' && NESTED_PSEUDO_RE.test(blockBody(src, open));
+}
+
+const CHECK_PSEUDO_MSG = 'Selector .custom-control-label::before / ::after: Bootstrap 5 draws checkboxes, radios and switches on .form-check-input itself, so ::before / ::after styles on the label do nothing. Left unchanged: rewrite them for .form-check-input (e.g. .form-check-input:checked { background-color: …; border-color: … }) and rename anything else in the rule to .form-check-label.';
+
 function transformStyle(src, fc, lang) {
+  // Tooltip and popover arrows: .tooltip .arrow → .tooltip .tooltip-arrow, also in nested Sass.
+  // A bare .arrow outside a tooltip or popover is your own class and stays.
+  src = src.replace(/(?<![\w$@.\-\\])\.arrow(?![\w-])/g, (all, offset, whole) => {
+    if (!inSelector(whole, offset)) return all;
+    const context = [...enclosingSelectors(whole, offset), whole.slice(selectorStart(whole, offset), offset)].join(' ');
+    const kind = [...context.matchAll(/\.(?:bs-|b-)?(tooltip|popover)(?!\w)/g)].at(-1)?.[1];
+    if (!kind) return all;
+    fc.change(`selector .arrow → .${kind}-arrow`);
+    return `.${kind}-arrow`;
+  });
+  src = src.replace(/\[\s*x-placement(?=[\s\]^$*~|=])/g, () => {
+    fc.change('[x-placement] → [data-popper-placement] (Popper 2)');
+    return '[data-popper-placement';
+  });
+  src = src.replace(/(?<![\w-])select\.form-control(-sm|-lg)?(?![\w-])/g, (_, size = '') => {
+    fc.change('selector select.form-control → select.form-select');
+    return `select.form-select${size}`;
+  });
+
   // Selectors aimed at renamed Bootstrap classes follow the rename. Classes kept as hooks stay.
-  src = src.replace(/(?<![\w$@.\-])\.(-?[A-Za-z_][\w-]*)/g, (all, tok) => {
+  // A class right after a word, ] or ) (a.text-right, .btn.close) counts only in a selector, so file
+  // names and numbers in declarations are left alone.
+  src = src.replace(/(?<![$@.\-\\])\.(-?[A-Za-z_][\w-]*)/g, (all, tok, offset, whole) => {
+    if (/[\w\])*]/.test(whole[offset - 1] ?? '') && !inSelector(whole, offset)) return all;
     const r = mapClassToken(tok);
-    if (!r || r.keep) return all;
+    if (!r || r.keep || r.to === tok) return all;
     if (r.flag) return fc.flag('bs5-css', `Selector ${r.flag}`) + all;
+    if (/^custom-(control|checkbox|radio|switch)/.test(tok) && drawsCheckPseudo(whole, offset)) {
+      return (tok === 'custom-control-label' ? fc.flag('bs5-css', CHECK_PSEUDO_MSG) : '') + all;
+    }
     if (r.selector === false) {
       return fc.flag('bs5-css', `Selector .${tok}: the markup now uses .${r.to}, a general utility that this rule should not restyle everywhere; re-target it.`) + all;
     }
     const to = r.to.split(' ').filter(Boolean);
     if (to.length !== 1) return fc.flag('bs5-css', `Selector .${tok}: Bootstrap 5 has no single class for this; re-target the rule.`) + all;
     fc.change(`selector .${tok} → .${to[0]}`);
-    return `.${to[0]}`;
+    return (r.cssNote ? fc.flag('bs5-css', `Selector .${tok} → .${to[0]}: ${r.cssNote}`) : '') + `.${to[0]}`;
   });
   if (lang !== 'scss' && lang !== 'sass') return src;
+  return transformSass(src, fc, lang);
+}
+
+// Top-level arguments of the call whose ( is at src[open].
+function callArgs(src, open) {
+  const args = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') {
+      if (--depth === 0) {
+        args.push(src.slice(start, i));
+        return args.filter(a => a.trim());
+      }
+    } else if (c === ',' && depth === 1) {
+      args.push(src.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return args.filter(a => a.trim());
+}
+
+function transformSass(src, fc, lang) {
+  const own = fc.opts.projectMixins ?? new Set();
+  const sass = lang === 'sass';
+  // @include name, or +name in the indented syntax.
+  const include = names => new RegExp(String.raw`(@include\s+${sass ? String.raw`|^[ \t]*\+` : ''})(${names.map(escapeRe).join('|')})(?![\w-])`, 'gm');
 
   src = src.replace(/(?<![\w-])theme-color\(\s*\)/g, () => {
     fc.change('theme-color() → $primary');
@@ -1161,20 +1460,150 @@ function transformStyle(src, fc, lang) {
     return `map-get(${fn === 'gray' ? '$grays' : '$colors'}, ${key})`;
   });
 
-  // Bootstrap 4's media-breakpoint-down(md) meant "below lg"; Bootstrap 5's means "below md".
+  // Bootstrap 4's media-breakpoint-down(md) and breakpoint-max(md) meant "below lg"; Bootstrap 5's
+  // mean "below md". xl had no upper bound in Bootstrap 4, and has one (xxl) in Bootstrap 5.
   const next = { xs: 'sm', sm: 'md', md: 'lg', lg: 'xl' };
   const shift = (m, pre, bp) => {
     if (bp === 'xl') return fc.flag('scss', `${m.trim()}…): in Bootstrap 4 this had no upper bound; pick the Bootstrap 5 breakpoint you mean (xxl is < 1400px).`) + m;
-    fc.change('media-breakpoint-down/between upper bound shifted to the Bootstrap 5 meaning');
+    fc.change('media-breakpoint-down/between, breakpoint-max(): upper bound shifted to the Bootstrap 5 meaning');
     return pre + next[bp];
   };
   src = src.replace(/(media-breakpoint-down\(\s*)(xs|sm|md|lg|xl)\b/g, shift);
   src = src.replace(/(media-breakpoint-between\(\s*[\w-]+\s*,\s*)(xs|sm|md|lg|xl)\b/g, shift);
+  src = src.replace(/((?<![\w-])breakpoint-max\(\s*)(xs|sm|md|lg|xl)\b/g, shift);
+  src = src.replace(/media-breakpoint-only(\(\s*xl\s*[,)])/g, (_, rest) => {
+    fc.change('media-breakpoint-only(xl) → media-breakpoint-up(xl) (xl has an upper bound in Bootstrap 5)');
+    return `media-breakpoint-up${rest}`;
+  });
 
+  // Mixins. Ones your project defines itself are left alone.
+  for (const [name, selector] of Object.entries(SASS_HOVER_MIXINS)) {
+    if (own.has(name)) continue;
+    const label = `@include ${name} → ${selector}`;
+    if (sass) {
+      src = src.replace(new RegExp(String.raw`^([ \t]*)(?:@include[ \t]+|\+)${name}(?:[ \t]*\([ \t]*\))?[ \t]*$`, 'gm'), (_, indent) => {
+        fc.change(label);
+        return indent + selector;
+      });
+    } else {
+      src = src.replace(new RegExp(String.raw`@include\s+${name}(?:\s*\(\s*\))?(\s*)\{`, 'g'), (_, ws) => {
+        fc.change(label);
+        return `${selector}${ws || ' '}{`;
+      });
+    }
+  }
+  if (!sass && !own.has('sr-only')) {
+    // @include sr-only + sr-only-focusable → visually-hidden-focusable alone: visually-hidden would
+    // keep the element hidden while it has focus.
+    const SR_ONLY = String.raw`(?:^[ \t]*)?@include\s+sr-only\s*(?:\(\s*\))?\s*;[ \t]*(?:\r?\n)?`;
+    const FOCUSABLE = String.raw`@include\s+sr-only-focusable\b`;
+    src = src.replace(new RegExp(`${SR_ONLY}(?=[^{}]*${FOCUSABLE})`, 'gm'), () => {
+      fc.change('@include sr-only dropped next to sr-only-focusable');
+      return '';
+    });
+    src = src.replace(new RegExp(`(${FOCUSABLE}[^{}]*?)${SR_ONLY}`, 'gm'), (_, before) => {
+      fc.change('@include sr-only dropped next to sr-only-focusable');
+      return before;
+    });
+  }
+  src = src.replace(include(Object.keys(SASS_MIXIN_RENAMES)), (all, pre, name) => {
+    if (own.has(name)) return all;
+    fc.change(`@include ${name} → ${SASS_MIXIN_RENAMES[name]}`);
+    return pre + SASS_MIXIN_RENAMES[name];
+  });
+  src = src.replace(/(@include\s+caret\(\s*(?:\$direction\s*:\s*)?)(left|right)\b/g, (_, pre, dir) => {
+    fc.change('caret(left / right) → caret(start / end)');
+    return pre + (dir === 'left' ? 'start' : 'end');
+  });
+  src = src.replace(include(Object.keys(SASS_MIXIN_REMOVED)), (all, pre, name) =>
+    (own.has(name) ? '' : fc.flag('scss', `@include ${name}: ${SASS_MIXIN_REMOVED[name]}`)) + all);
+  src = src.replace(/@include\s+button-variant\s*\(/g, (m, offset, whole) => {
+    const args = callArgs(whole, offset + m.length - 1);
+    if (own.has('button-variant') || args.length < 3 || /^\s*\$[\w-]+\s*:/.test(args[2])) return m;
+    return fc.flag('scss', 'button-variant(): Bootstrap 5 added $color as the third parameter, before $hover-background, so positional arguments shift; name them ($hover-background: …).') + m;
+  });
+
+  // Variables.
+  src = src.replace(new RegExp(String.raw`\$(${Object.keys(SASS_VAR_RENAMES).map(escapeRe).join('|')})(?![\w-])`, 'g'), (_, name) => {
+    fc.change(`$${name} → $${SASS_VAR_RENAMES[name]}`);
+    return `$${SASS_VAR_RENAMES[name]}`;
+  });
+  src = src.replace(/(?<![\w$-])\$([\w-]+)/g, (all, name) => {
+    const hint = SASS_VAR_REMOVED.find(([re]) => re.test(name))?.[1];
+    return hint ? fc.flag('scss', `$${name} ${hint}`) + all : all;
+  });
+  const valueEnd = sass ? '[^\\n]*' : '[^;]*';
+  src = src.replace(new RegExp(String.raw`^([ \t]*)\$(${[...SASS_MERGED_MAPS, 'grid-breakpoints'].join('|')})[ \t]*:(?!:)(${valueEnd})`, 'gm'), (all, indent, name, value) => {
+    if (new RegExp(String.raw`\$${name}(?![\w-])`).test(value)) return all;
+    let msg;
+    if (name === 'grid-breakpoints') {
+      if (/\bxxl\b/.test(value)) return all;
+      msg = '$grid-breakpoints has no xxl: Bootstrap 5\'s $container-max-widths has an xxl entry, and without a matching breakpoint every .container gets max-width: 1320px at all screen widths. Add xxl: 1400px, or override $container-max-widths without xxl too.';
+    } else {
+      msg = `$${name}: Bootstrap 4 merged this with its defaults; Bootstrap 5 replaces the whole map, so set before Bootstrap's variables it drops the default entries. Import Bootstrap's functions and variables first, then write $${name}: map-merge($${name}, (…)) before importing maps.`;
+    }
+    return indent + fc.flag('scss', msg) + all.slice(indent.length);
+  });
+
+  // Imports.
   src = src.replace(/@import\s+(['"])~?bootstrap-vue\/[^'"]*\1;?/g, m =>
     fc.flag('scss', "BootstrapVue's Sass is gone: remove this import; load bootstrap-vue-next/dist/bootstrap-vue-next.css from your entry file.") + m);
-  return src.replace(/\$(custom-(?:select|control|checkbox|radio|switch|file|range)[\w-]*|yiq-[\w-]+|jumbotron-[\w-]+|card-columns-[\w-]+|card-deck-[\w-]+|embed-responsive-[\w-]+|display\d-[\w-]+)/g, m =>
-    fc.flag('scss', `${m} was removed or renamed in Bootstrap 5 (custom-* → form-*, yiq → $min-contrast-ratio, display sizes → $display-font-sizes).`) + m);
+  return bootstrapPartials(src, fc, sass);
+}
+
+// @import of one Bootstrap Sass partial: quote, path up to scss/, partial (variables, mixins/_hover), .scss.
+const BS_IMPORT_RE = /@import\s+(['"]?)([^'"\s;,]*?\bbootstrap\/scss\/)([\w/-]+?)(\.scss)?\1(?=[\s;,]|$)[ \t]*;?/g;
+const partialName = p => p.replace(/(^|\/)_/g, '$1');
+
+// Partial Bootstrap builds: flags partials Bootstrap 5 removed, and adds the variables-dark and maps
+// partials that Bootstrap 5.2 / 5.3 need between variables and everything else.
+function bootstrapPartials(src, fc, sass) {
+  src = src.replace(BS_IMPORT_RE, (all, q, prefix, part) => {
+    const name = partialName(part);
+    let hint = BS_PARTIALS_REMOVED[name];
+    if (!hint && name.startsWith('mixins/') && !BS5_MIXIN_FILES.has(name.slice(7))) hint = `Bootstrap 5 has no ${name}: import mixins instead (see the notes on the mixins it defined).`;
+    if (!hint && name.startsWith('utilities/') && name !== 'utilities/api') hint = 'Bootstrap 5 builds utilities with the utilities API: import utilities and utilities/api instead.';
+    return hint ? fc.flag('scss', `@import ${name}: ${hint}`) + all : all;
+  });
+
+  const imports = [...src.matchAll(BS_IMPORT_RE)].map(m => ({ m, name: partialName(m[3]) }));
+  if (imports.some(i => /^bootstrap(-grid|-utilities|-reboot)?$/.test(i.name))) return src;
+  const vars = imports.find(i => i.name === 'variables');
+  if (!vars) return src;
+  const missing = ['variables-dark', 'maps'].filter(n => !imports.some(i => i.name === n));
+  if (!missing.length) return src;
+  const later = imports.find(i => i.m.index > vars.m.index && !['functions', 'variables', 'variables-dark', 'maps'].includes(i.name));
+  const at = vars.m.index;
+  if (!later) {
+    const s = fc.flag('scss', `Partial Bootstrap build: Bootstrap 5.3 needs ${missing.join(' and ')} imported after variables, before mixins, root, utilities or any component. Add ${missing.length > 1 ? 'them' : 'it'} where this build goes on.`);
+    return src.slice(0, at) + s + src.slice(at);
+  }
+  const [stmt, q, prefix, part, ext = ''] = vars.m;
+  const underscore = /(^|\/)_[^/]*$/.test(part) ? '_' : '';
+  const semi = stmt.trimEnd().endsWith(';') ? ';' : '';
+  const line = name => `@import ${q}${prefix}${underscore}${name}${ext}${q}${semi}`;
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+  const lineStart = i => src.lastIndexOf('\n', i - 1) + 1;
+  const indentAt = i => /^[ \t]*/.exec(src.slice(lineStart(i)))[0];
+  // On its own line when the import has one (flag markers aside), otherwise next to it.
+  if (missing.includes('maps')) {
+    const i = later.m.index;
+    const ls = lineStart(i);
+    src = /^[ \t]*$/.test(src.slice(ls, i).replace(SENTINEL_RE, ''))
+      ? src.slice(0, ls) + indentAt(i) + line('maps') + eol + src.slice(ls)
+      : src.slice(0, i) + line('maps') + ' ' + src.slice(i);
+  }
+  if (missing.includes('variables-dark')) {
+    const i = at + stmt.length;
+    let end = src.indexOf('\n', i);
+    if (end === -1) end = src.length;
+    if (src[end - 1] === '\r') end--;
+    src = /^\s*(\/\/.*)?$/.test(src.slice(i, end))
+      ? src.slice(0, end) + eol + indentAt(at) + line('variables-dark') + src.slice(end)
+      : src.slice(0, i) + ' ' + line('variables-dark') + src.slice(i);
+  }
+  fc.change(`partial Bootstrap build: + ${missing.join(', ')} (needed since 5.2 / 5.3)`);
+  return src;
 }
 
 // ─── Files ───────────────────────────────────────────────────────────────────
@@ -1349,6 +1778,27 @@ function buildReport({ baseDir, opts, results, pkg, iconsUsed }) {
   L.push('```js', "import { createApp } from 'vue'", "import { createBootstrap } from 'bootstrap-vue-next'", "import 'bootstrap/dist/css/bootstrap.css'", "import 'bootstrap-vue-next/dist/bootstrap-vue-next.css'");
   if (iconsUsed) L.push("import 'bootstrap-icons/font/bootstrap-icons.css'");
   L.push("import App from './App.vue'", '', "createApp(App).use(createBootstrap()).mount('#app')", '```', '');
+  L.push('### Optional: keep Bootstrap 4\'s spacing', '');
+  L.push('Bootstrap 5 changed some defaults that no class rename can bring back. If you build Bootstrap from Sass, these settings restore the Bootstrap 4 values. Set them before importing Bootstrap:', '');
+  L.push('```scss',
+    '$grid-gutter-width: 30px;          // gutters were 30px, now 1.5rem',
+    '$link-decoration: none;            // links were underlined only on hover',
+    '$link-hover-decoration: underline;',
+    '$navbar-padding-x: 1rem;           // navbars had side padding without a .container',
+    '$breadcrumb-padding-y: .75rem;     // breadcrumbs had padding, a background and rounded corners',
+    '$breadcrumb-padding-x: 1rem;',
+    '$breadcrumb-bg: #e9ecef;',
+    '$breadcrumb-border-radius: .25rem;',
+    '$badge-padding-y: .25em;           // badges were smaller',
+    '$badge-padding-x: .4em;',
+    '$enable-negative-margins: true;    // .mt-n1 and the other negative margins',
+    '$enable-rfs: false;                // headings did not shrink on small screens',
+    '```', '');
+  L.push('These two go in your own CSS, and work with the compiled CSS too:', '');
+  L.push('```css',
+    '.row > * { position: relative; }               /* columns were position: relative */',
+    '.btn-block + .btn-block { margin-top: .5rem; } /* stacked block buttons had a gap; the script keeps .btn-block on them */',
+    '```', '');
 
   L.push('## Review by hand', '');
   if (!flags.length) L.push('Nothing flagged.', '');
@@ -1376,7 +1826,8 @@ function buildReport({ baseDir, opts, results, pkg, iconsUsed }) {
   L.push('- The Vue 2 → 3 core migration: `createApp`, lifecycle renames, `v-model` on your own components, Vue Router 4, Vuex. Use `@vue/compat` and the Vue 3 migration guide.');
   L.push('- Pug templates, JSX / render-function markup (only object keys such as `class:` and `tdClass:` are converted), and templates kept in JS strings.');
   L.push('- Class names assembled at runtime. The ones with a visible Bootstrap 4 prefix are flagged above.');
-  L.push('- Look and feel: Bootstrap 5 changed spacing, colors, form controls and navbar markup. Check every page.');
+  L.push('- Look and feel: Bootstrap 5 adjusted colors for contrast, redrew form controls, and stopped nested tables inheriting styles. Check every page.');
+  L.push('- `.navbar-dark`, `.dropdown-menu-dark`, `.btn-close-white` and `.carousel-dark`: they still work in Bootstrap 5.3 but are deprecated in favour of `data-bs-theme="dark"`, which also darkens the elements inside. Left as they are.');
   L.push('');
   return L.join('\n');
 }
@@ -1439,11 +1890,12 @@ function main() {
 
   const skip = new Set([fileURLToPath(import.meta.url), reportPath].map(p => path.resolve(p)));
   const files = isFile ? [root] : [...walk(root, opts.ignore, skip)];
+  const sources = files.map(file => ({ file, original: fs.readFileSync(file, 'utf8') }));
+  opts.projectMixins = findProjectMixins(sources);
   const results = [];
   let iconsUsed = false;
   console.log(`bs5-migrate ${VERSION}: ${opts.write ? 'writing changes in' : 'dry run on'} ${baseDir}\n`);
-  for (const file of files) {
-    const original = fs.readFileSync(file, 'utf8');
+  for (const { file, original } of sources) {
     const rel = path.relative(baseDir, file).split(path.sep).join('/');
     if (original.includes(S_OPEN) || original.includes(S_CLOSE)) {
       console.warn(`  skipped ${rel}: contains private-use characters this script uses as markers`);
@@ -1482,4 +1934,25 @@ function main() {
   if (!opts.write) console.log('Dry run: nothing in the project was changed. Add --write to apply.');
 }
 
-main();
+// Mixins the project defines itself: calls to them are never renamed, converted or flagged.
+function findProjectMixins(sources) {
+  const names = new Set();
+  for (const { file, original } of sources) {
+    const ext = path.extname(file).toLowerCase();
+    if (!['.scss', '.sass', '.vue'].includes(ext)) continue;
+    for (const m of original.matchAll(/@mixin\s+([\w-]+)/g)) names.add(m[1]);
+    if (ext === '.sass') for (const m of original.matchAll(/^[ \t]*=([\w-]+)/gm)) names.add(m[1]);
+  }
+  return names;
+}
+
+// Migrates one file's text: { output, flags: [{ rule, msg, line, text }], changes: { label: count } }.
+function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [] } = {}) {
+  const fc = new FileCtx(filename, { icons, projectMixins: new Set(projectMixins) });
+  const { text, flags } = resolveSentinels(transformFile(source, path.extname(filename).toLowerCase(), fc), fc);
+  return { output: text, flags, changes: Object.fromEntries(fc.changes) };
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+
+export { migrateSource, mapClassToken };

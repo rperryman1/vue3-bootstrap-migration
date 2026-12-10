@@ -4,7 +4,7 @@ Scripts for moving a Vue 2 + BootstrapVue app to Vue 3 + BootstrapVueNext. They 
 
 | Script | What it does |
 |---|---|
-| `bs5-migrate.mjs` | The main codemod: Bootstrap 4 classes, BootstrapVue props, events, components and imports, Sass helpers |
+| `bs5-migrate.mjs` | The main codemod: Bootstrap 4 classes, BootstrapVue props, events, components and imports, Bootstrap's Sass variables, mixins and functions |
 | `migrate-slots.mjs` | Converts Vue 2 slot syntax and the slots BootstrapVueNext renamed |
 | `find-slots.mjs` | Read-only list of every slot change needed, as `file:line` |
 | `migrate-to-vue3.mjs` | The remaining `<b-modal>` renames, plus a review list (`$bvModal`, old `v-model` components, `Vue.use(VeeValidate)`) |
@@ -84,6 +84,46 @@ On the same sample, `bs5-migrate.mjs` on its own currently differs from `migrate
 | `modal-backdrop`, `dismiss`, `toast-title`, `emptyfiltered` slots | Left unchanged | Renamed |
 | `$scopedSlots` | Reported | Converted |
 | `$slots.x.length`, `$slots.x` passed as a value | Not reported | Reported |
+
+## bs5-migrate.mjs
+
+Reads `.vue`, `.html`, `.js` / `.ts` and `.css` / `.scss` / `.sass` files and writes `bs5-migration-report.md`, with what it changed and a list of what to do by hand. `--diff` prints every changed line. `--write` refuses to run with uncommitted changes, or a second time on the same project, because the breakpoint shifts below must only happen once.
+
+### Bootstrap 5 CSS
+
+Besides the renamed and removed classes (`ml-*` → `ms-*`, `float-left` → `float-start`, `custom-select` → `form-select`, `badge-*`, `jumbotron` and the rest), it handles classes that kept their name but changed in Bootstrap 5. The Sass rules were checked against the sources of Bootstrap 4.6.2 and 5.3.
+
+**Fixed automatically:**
+
+| Bootstrap 4 | Bootstrap 5 | Why |
+|---|---|---|
+| `<select class="form-control">` | `form-select` | `.form-control` on a select loses its arrow |
+| `<label>` | `<label class="form-label">` | Labels lost their `.5rem` bottom margin. Labels with `form-check-label`, `col-form-label`, `btn`, `input-group-text`, `sr-only` or a bottom margin class are left alone, and so are labels with a bound `:class` |
+| `<small class="form-text">` | `+ d-block` | `.form-text` no longer sets `display: block` |
+| `<a class="text-primary">` (also `router-link`, `b-link`) | `link-primary` | `.text-*` no longer darkens links on hover |
+| `text-muted` | `text-body-secondary` | Deprecated in 5.3 |
+| `sr-only sr-only-focusable` | `visually-hidden-focusable` | `.visually-hidden` would keep a skip link hidden while it has focus |
+| `bs-tooltip-left`, `bs-popover-right` | `bs-tooltip-start`, `bs-popover-end` | |
+| CSS `.tooltip .arrow`, `.popover .arrow` (also nested) | `.tooltip-arrow`, `.popover-arrow` | A bare `.arrow` is your own class and stays |
+| CSS `[x-placement^=top]` | `[data-popper-placement^=top]` | Popper 2 |
+| CSS `a.text-right`, `.btn.close` | `a.text-end`, `.btn.btn-close` | Classes inside compound selectors are renamed too |
+| `$yiq-text-dark`, `$label-margin-bottom`, `$enable-responsive-font-sizes` and 8 more | `$color-contrast-dark`, `$form-label-margin-bottom`, `$enable-rfs`, … | Renamed variables |
+| `@include hover`, `hover-focus`, `plain-hover-focus`, `hover-focus-active` | `&:hover`, `&:hover, &:focus`, … | Removed mixins. A mixin your project defines with the same name is left alone |
+| `@include sr-only`, `border-left-radius`, `caret(right)`, `responsive-font-size` | `visually-hidden`, `border-start-radius`, `caret(end)`, `font-size` | Renamed mixins |
+| `media-breakpoint-only(xl)` | `media-breakpoint-up(xl)` | `xl` has an upper bound now |
+| `breakpoint-max(md)` | `breakpoint-max(lg)` | Same shift as `media-breakpoint-down()` |
+| `@import` of `variables` followed by `mixins` | `+ variables-dark` and `maps` in between | Partial builds need both since 5.2 / 5.3 |
+
+**Reported for review:**
+
+- `.custom-control-label::before` / `::after` rules, which are left as they are: Bootstrap 5 draws checks on `.form-check-input`, so renaming them would style nothing.
+- `.navbar` elements whose first child isn't a container, `order-6` to `order-12`, every negative margin class, and `data-toggle="buttons"`.
+- `.close` rules: `.btn-close` is an SVG background image, so `color` and `font-size` no longer change it.
+- Every other Bootstrap 4 variable and mixin that Bootstrap 5.3 doesn't have, with a hint, plus the deprecated `alert-variant()` and `list-group-item-variant()`, and `$text-muted`.
+- `$theme-colors`, `$colors`, `$grays`, `$spacers` and `$form-validation-states` overrides, which Bootstrap 5 no longer merges with its defaults, and a `$grid-breakpoints` without `xxl`.
+- `button-variant()` with three or more positional arguments, and imports of partials Bootstrap 5 removed (`custom-forms`, `input-group`, `mixins/hover`, `utilities/spacing`, …).
+
+The report also lists optional Sass settings that bring back Bootstrap 4's gutters, link underlines, navbar and breadcrumb padding, and badge size, which no class rename can restore. `.navbar-dark`, `.dropdown-menu-dark`, `.btn-close-white` and `.carousel-dark` are left alone: they still work in 5.3, and `data-bs-theme="dark"` would also darken what's inside them. `migrate-sass.mjs` handles the Dart Sass deprecations separately.
 
 ## migrate-slots.mjs
 

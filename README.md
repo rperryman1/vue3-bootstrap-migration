@@ -86,7 +86,9 @@ On the same sample, `bs5-migrate.mjs` on its own currently differs from `migrate
 
 ## bs5-migrate.mjs
 
-Reads `.vue`, `.html`, `.js` / `.ts` and `.css` / `.scss` / `.sass` files and writes `bs5-migration-report.md`, with what it changed and a list of what to do by hand. `--diff` prints every changed line. `--write` refuses to run with uncommitted changes, or a second time on the same project, because the breakpoint shifts below must only happen once.
+Reads `.vue`, `.html`, `.js` / `.ts` and `.css` / `.scss` / `.sass` files and writes `bs5-migration-report.md`, with what it changed and a list of what to do by hand. `--diff` prints every changed line. `--write` refuses to run with uncommitted changes (`--force` overrides that).
+
+`--write` also leaves `.bs5-migrate.json` in the project. Running the script again later, for a newer version's fixes, is safe. It sees that file and skips the Sass breakpoint shift (`media-breakpoint-down(md)` → `lg`), the one edit that must only happen once, and the report says so. Every other edit leaves already-migrated code as it is. If you threw the first run's changes away and the code is back on Bootstrap 4, delete `.bs5-migrate.json` before running again.
 
 ### Bootstrap 5 CSS
 
@@ -149,6 +151,8 @@ The component rules follow BootstrapVueNext 1.4, checked against its type defini
 | `<b-sidebar>` | `<b-offcanvas body-scrolling>`, plus `no-backdrop` unless it had `backdrop` | The offcanvas has a backdrop and locks scrolling by default |
 | `<b-toast no-auto-hide>` | `no-auto-hide` removed | Toasts stay open by default |
 | `<b-card img-left>`, `<b-card-img bottom>`, `<b-img center>` | `img-placement="start"`, `placement="bottom"`, `class="d-block mx-auto"` | |
+| BootstrapVue's aliases: `<b-btn>`, `<b-input>`, `<b-select>`, `<b-textarea>`, `<b-checkbox>`, `<b-radio>`, `<b-dd>`, `<b-dd-item>`, `<b-nav-item-dd>`, `<b-file>`, `<b-tags>`, `<b-datepicker>`, … (39 in all) | `<b-button>`, `<b-form-input>`, `<b-form-select>`, `<b-form-textarea>`, `<b-form-checkbox>`, `<b-form-radio>`, `<b-dropdown>`, `<b-dropdown-item>`, `<b-nav-item-dropdown>`, … | Also in imports (`BBtn` → `BButton`). Done first, so every other rule applies to them |
+| `this.$refs.tip.$emit('open')` / `'close'` on a `<b-tooltip>` / `<b-popover>`, `$refs.carousel.setSlide(i)` / `.start()`, `$refs.input.select()` (also `setSelectionRange`, `checkValidity`, …) | `.show()` / `.hide()`, `.slideTo(i)` / `.resume()`, `$refs.input.element.select()` | Refs whose component the SFC's template shows, in scripts and event handlers |
 | `<b-img-lazy>`, `<b-card-img-lazy>`, `<b-card-sub-title>`, `<b-button-close>` | `<b-img lazy>`, `<b-card-img lazy>`, `<b-card-subtitle>`, `<b-close-button>` | Also in imports |
 | `hide-goto-end-buttons`, `hide-ellipsis` (`<b-pagination>`), `label-sr-only` (`<b-form-group>`), `link-classes` (`<b-nav-item>`), `title-link-attributes` (`<b-tab>`), `stars` (`<b-form-rating>`), `sub-title` (`<b-card>`) | `no-goto-end-buttons`, `no-ellipsis`, `label-visually-hidden`, `link-class`, `title-link-attrs`, `length`, `subtitle` | Renamed props |
 | `<b-table>` `selected-variant`, `sort-direction`, `table-variant` | `selection-variant`, `initial-sort-direction`, `variant` | |
@@ -188,6 +192,8 @@ Also reported, each with what to do instead:
 - Elements other than columns directly inside a `.row` or `<b-row>`: Bootstrap 5 gives them `width: 100%`, so they span the row. Your own components, `w-100` row breaks and elements with a bound `:class` are left out.
 - BootstrapVue's Sass variables (`$b-*`, `$bv-*`), which BootstrapVueNext doesn't read.
 - portal-vue's `<portal>`, `<portal-target>` and imports: Vue 3 has `<Teleport>`.
+- `$refs.tabs.activateTab()`, `nextTab()`, … (`BTabs` has no methods; use `v-model:index`), and `$emit('enable' | 'disable')` on tooltip and popover refs.
+- Vue Test Utils' `createLocalVue()` and `localVue.use(BootstrapVue)`: plugins go in `mount(C, { global: { plugins: [createBootstrap()] } })`.
 
 ### BootstrapVue classes in your CSS
 
@@ -210,11 +216,17 @@ The rest are reported with what to target instead: variant classes (`.b-toast-da
 - `[data-toggle]`, `[data-dismiss]`, `[data-ride]`, `[data-spy]` and `[data-slide]` selectors in script strings become `[data-bs-*]`, to match the markup.
 - Reported: `import $ from 'jquery'`, jQuery plugin calls (`$('#m').modal('show')`, `.tooltip()`, …), and imports of Bootstrap's own JavaScript (`bootstrap`, `bootstrap/dist/js/*`, `bootstrap/js/dist/*`), which BootstrapVueNext doesn't need. The report suggests removing `jquery` from package.json, so these would break.
 
-### Setup and Vue 3 transitions
+### Setup and Vue 3 templates
 
 `createBootstrap()` doesn't register components or directives the way `Vue.use(BootstrapVue)` did, so the report shows the `unplugin-vue-components` setup with `BootstrapVueNextResolver`, and installs it. It also warns about a Vue older than 3.5.13 and about a `portal-vue` that your own code may still use.
 
 Vue 3 renamed the transition classes `.x-enter` / `.x-leave` to `.x-enter-from` / `.x-leave-from`. Selectors are renamed where the stylesheet has the same transition's `-active` or `-to` classes, and `<transition enter-class leave-class>` becomes `enter-from-class` / `leave-from-class`.
+
+Three more Vue 3 template changes:
+
+- A `<template v-for>` whose children carry the key doesn't compile in Vue 3. When every child has the same key, it moves to the `<template>`; different keys are reported.
+- `is` on a plain element needs a `vue:` prefix: `<tr is="my-row">` becomes `<tr is="vue:my-row">`. A bound `:is` there is reported.
+- `v-if` next to `v-for` now runs first, so it is reported when it uses the loop's variables.
 
 ## migrate-slots.mjs
 

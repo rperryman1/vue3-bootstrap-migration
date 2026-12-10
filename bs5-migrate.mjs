@@ -11,8 +11,10 @@
  *   --report=<file>     report path (default: <project-dir>/bs5-migration-report.md)
  *   --ignore=a,b        more directory names to skip (node_modules, dist, build, coverage, out and
  *                       dot-directories are always skipped)
- *   --force             write even with uncommitted git changes, or after a previous --write run
- *                       (some edits, such as Sass breakpoint shifts, must only run once)
+ *   --force             write even with uncommitted git changes
+ *
+ * After a --write run, .bs5-migrate.json marks the project as migrated. A later run (for a newer
+ * version's fixes) then skips the Sass breakpoint shift, the one edit that must only happen once.
  *
  * It rewrites .vue, .html, .js/.ts(x) and .css/.scss/.sass files: Bootstrap 4 classes, BootstrapVue
  * props, events and components, Vue 2 slot / .sync / .native syntax, imports and Sass helpers.
@@ -24,7 +26,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 
 // ─── Bootstrap 4 → 5 classes ─────────────────────────────────────────────────
 
@@ -613,6 +615,22 @@ const LINK_PROPS_GONE = {
 const ICON_EXTRAS = new Set(['animation', 'rotate', 'flip-h', 'flip-v', 'scale', 'shift-h', 'shift-v', 'stacked', 'width', 'height']);
 
 // Script imports from 'bootstrap-vue'.
+// BootstrapVue's short aliases. BootstrapVueNext has none of them but BInput, so they are renamed to
+// the full names first, and every other rule then applies to them too.
+const BV_ALIASES = {
+  'b-btn': 'b-button', 'b-btn-close': 'b-button-close', 'b-btn-group': 'b-button-group', 'b-btn-toolbar': 'b-button-toolbar',
+  'b-check': 'b-form-checkbox', 'b-checkbox': 'b-form-checkbox', 'b-check-group': 'b-form-checkbox-group', 'b-checkbox-group': 'b-form-checkbox-group',
+  'b-radio': 'b-form-radio', 'b-radio-group': 'b-form-radio-group', 'b-input': 'b-form-input', 'b-textarea': 'b-form-textarea',
+  'b-select': 'b-form-select', 'b-select-option': 'b-form-select-option', 'b-select-option-group': 'b-form-select-option-group',
+  'b-datalist': 'b-form-datalist', 'b-datepicker': 'b-form-datepicker', 'b-timepicker': 'b-form-timepicker', 'b-file': 'b-form-file',
+  'b-spinbutton': 'b-form-spinbutton', 'b-tag': 'b-form-tag', 'b-tags': 'b-form-tags', 'b-rating': 'b-form-rating',
+  'b-form-feedback': 'b-form-invalid-feedback', 'b-form-fieldset': 'b-form-group',
+  'b-dd': 'b-dropdown', 'b-dd-divider': 'b-dropdown-divider', 'b-dd-form': 'b-dropdown-form', 'b-dd-group': 'b-dropdown-group',
+  'b-dd-header': 'b-dropdown-header', 'b-dd-item': 'b-dropdown-item', 'b-dd-item-btn': 'b-dropdown-item-button',
+  'b-dd-item-button': 'b-dropdown-item-button', 'b-dd-text': 'b-dropdown-text', 'b-dropdown-item-btn': 'b-dropdown-item-button',
+  'b-nav-dd': 'b-nav-item-dropdown', 'b-nav-dropdown': 'b-nav-item-dropdown', 'b-nav-item-dd': 'b-nav-item-dropdown', 'b-nav-toggle': 'b-navbar-toggle',
+};
+
 const IMPORT_RENAMES = {
   BSidebar: 'BOffcanvas', BFormRow: 'BRow', BSkeleton: 'BPlaceholder', BSkeletonTable: 'BPlaceholderTable', BSkeletonWrapper: 'BPlaceholderWrapper',
   BCardSubTitle: 'BCardSubtitle', BButtonClose: 'BCloseButton', BImgLazy: 'BImg', BCardImgLazy: 'BCardImg',
@@ -624,6 +642,7 @@ const IMPORT_NOT_PORTED = /^(BJumbotron|BMedia\w*|BEmbed|BCalendar|BFormDatepick
 
 // Usages that need hand work, checked in scripts and in template expressions.
 const CODE_FLAGS = [
+  [/\bcreateLocalVue\(/g, 'vue3', 'Vue Test Utils 2 removed createLocalVue: pass plugins to each mount, mount(C, { global: { plugins: [createBootstrap()] } }); stubs, mocks and provide move under global too.'],
   [/\b(?:from\s*|import\s*|require\(\s*)(['"])portal-vue\1/g, 'vue3', "portal-vue: Vue 3 has <Teleport> built in, and the report suggests removing portal-vue; replace <portal> / <portal-target> and drop this import."],
   [/\bnew Vue\(/g, 'plugin-setup', 'Vue 3 entry: createApp(App).use(createBootstrap()).mount(…) replaces new Vue(…); see the setup snippet.'],
   [/\$bvModal\.msgBox(?:Ok|Confirm)\b/g, 'programmatic', '$bvModal.msgBox*: use await useModal().create({ body, title, okOnly }).show(), with <BApp> around the app.'],
@@ -647,6 +666,8 @@ const CODE_FLAGS = [
 const toKebab = s => s.replace(/([A-Z])([A-Z][a-z])/g, '$1-$2').replace(/([a-z\d])([A-Z])/g, '$1-$2').toLowerCase();
 const toPascal = s => s.split('-').map(p => p[0].toUpperCase() + p.slice(1)).join('');
 const sameCase = (orig, kebab) => (/^[A-Z]/.test(orig) ? toPascal(kebab) : kebab);
+const BV_ALIAS_IMPORTS = Object.fromEntries(Object.entries(BV_ALIASES).map(([a, b]) => [toPascal(a), toPascal(b)]));
+const BV_ALIAS_TAG_RE = new RegExp(`<(/?)(${Object.keys(BV_ALIASES).flatMap(a => [a, toPascal(a)]).join('|')})(?=[\\s/>])`, 'g');
 const bindPrefix = name => (name.startsWith('v-bind:') ? 'v-bind:' : ':');
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isClassProp = prop => prop === 'class' || prop.endsWith('-class');
@@ -930,6 +951,7 @@ class FileCtx {
     this.opts = opts;
     // Function names declared in an SFC's scripts, and whether its template has a <b-table>.
     this.functions = new Set();
+    this.refs = new Map();
     this.hasTable = false;
     this.flags = [];
     this.changes = new Map();
@@ -947,7 +969,7 @@ class FileCtx {
   // For edits made inside a tag or expression: flags are collected and placed in front of it.
   scoped() {
     const pending = [];
-    return { pending, opts: this.opts, functions: this.functions, flag: (rule, msg) => pending.push(this.flag(rule, msg)), change: label => this.change(label) };
+    return { pending, opts: this.opts, functions: this.functions, refs: this.refs, flag: (rule, msg) => pending.push(this.flag(rule, msg)), change: label => this.change(label) };
   }
 }
 
@@ -958,6 +980,54 @@ class FileCtx {
 // Components of your own, <template> (looked through), w-100 row breaks and bound classes are
 // given the benefit of the doubt.
 const ROW_SKIP_TAGS = new Set(['template', 'slot', 'transition', 'transition-group', 'component', 'br', 'wbr', 'script', 'style', 'b-col']);
+// Vue 3 wants the key of a <template v-for> on the <template>, and refuses to compile keys on its
+// children. Identical keys on every child element move up; different ones are flagged.
+function templateForKeys(src, fc) {
+  const keyOf = attrs => attrs.find(a => /^(?::|v-bind:)?key$/.test(a.name));
+  let from = 0;
+  for (;;) {
+    TAG_RE.lastIndex = from;
+    let m;
+    while ((m = TAG_RE.exec(src)) && !(m[1] === 'template' && /\sv-for\s*=/.test(m[2]) && !keyOf(parseAttrs(m[2])))) {}
+    TAG_RE.lastIndex = 0;
+    if (!m) return src;
+    const open = m.index;
+    const start = open + m[0].length;
+    const close = findElementEnd(src, start, 'template');
+    from = start;
+    if (!close) continue;
+    const children = [];
+    const re = new RegExp(NESTING_SRC, 'g');
+    re.lastIndex = start;
+    let depth = 0;
+    let c;
+    while ((c = re.exec(src)) && c.index < close.start) {
+      if (c[1]) depth--;
+      else if (c[2]) {
+        if (depth === 0) children.push({ index: c.index, text: c[0], attrs: parseAttrs(c[3] ?? '') });
+        if (!c[5] && !VOID_TAGS.has(c[2].toLowerCase())) depth++;
+      }
+    }
+    const keys = children.map(ch => keyOf(ch.attrs));
+    if (!keys.some(Boolean)) continue;
+    const same = keys.every(k => k && k.name === keys[0].name && k.value === keys[0].value);
+    if (!same) {
+      const flag = fc.flag('vue3', '<template v-for>: Vue 3 wants the key on the <template>, not on its children, whose keys differ here; move one key up by hand.');
+      src = src.slice(0, open) + flag + src.slice(open);
+      from = start + flag.length;
+      continue;
+    }
+    let out = src.slice(0, open) + m[0].replace(/(\s*\/?>)$/, ` ${keys[0].name}="${keys[0].value}"$1`);
+    let last = start;
+    children.forEach((ch, i) => {
+      out += src.slice(last, ch.index) + ch.text.replace(keys[i].raw, '');
+      last = ch.index + ch.text.length;
+    });
+    src = out + src.slice(last);
+    fc.change('<template v-for> key moved from its children to the <template> (Vue 3)');
+  }
+}
+
 function rowChildren(src, fc) {
   if (!/\brow\b|<(?:b-row|BRow|b-form-row|BFormRow)\b/.test(src)) return src;
   const re = new RegExp(NESTING_SRC, 'g');
@@ -994,6 +1064,11 @@ function rowChildren(src, fc) {
 
 function transformTemplate(src, fc) {
   if (!src.includes('<')) return src;
+  src = src.replace(BV_ALIAS_TAG_RE, (all, slash, name) => {
+    const to = BV_ALIASES[toKebab(name)];
+    if (!slash) fc.change(`<${toKebab(name)}> → <${to}> (BootstrapVue alias)`);
+    return `<${slash}${sameCase(name, to)}`;
+  });
   src = unwrapInputGroupAddons(src, fc);
   src = wrapSlotElements(src, fc);
   src = renameClosingTags(src, fc.opts);
@@ -1001,6 +1076,7 @@ function transformTemplate(src, fc) {
     processTag(all, name, attrSrc, trail, self === '/', fc, () => openElements(whole, offset), { src: whole, end: offset + all.length }));
   src = tableSlotData(src, fc);
   src = rowChildren(src, fc);
+  src = templateForKeys(src, fc);
   return src.replace(/\{\{([\s\S]*?)\}\}/g, (all, expr) =>
     (hasFilter(expr) ? fc.flag('vue3', 'Vue 3 removed filters ({{ value | filter }}): call a method instead.') : '') + all);
 }
@@ -1024,7 +1100,8 @@ function tableSlotData(src, fc) {
     const scope = slot.value.trim();
     const end = m.index + all.length;
     if (scope.startsWith('{')) {
-      const value = slot.value.replace(/\b(toggleDetails|detailsShowing)\b(\s*:)?/g, (_, key, colon) =>
+      // A name after a colon is a local name ({ toggleExpansion: toggleDetails }) and stays.
+      const value = slot.value.replace(/(?<!:\s*)\b(toggleDetails|detailsShowing)\b(\s*:)?/g, (_, key, colon) =>
         (colon ? TABLE_SLOT_DATA[key] + colon : `${TABLE_SLOT_DATA[key]}: ${key}`));
       if (value === slot.value) continue;
       Object.assign(slot, { value, dirty: true });
@@ -1182,6 +1259,19 @@ function elementRules(t, kebab, ctx) {
   const cls = t.live.find(a => a.name === 'class' && a.value !== undefined);
   const list = cls ? cls.value.split(/\s+/).filter(Boolean) : [];
   const bound = t.live.some(a => /^(:|v-bind:)class$/.test(a.name));
+  // Vue 3 reads is on a plain element as a customized built-in element unless it starts with vue:.
+  if (!isComponentTag(t.name)) {
+    for (const a of t.live) {
+      const info = attrInfo(a.name);
+      if (info.prop !== 'is' || info.kind === 'on' || info.kind === 'dir') continue;
+      if (info.kind === 'static' && a.value && !a.value.startsWith('vue:')) {
+        Object.assign(a, { value: `vue:${a.value}`, dirty: true });
+        ctx.change('<tr is="x"> → is="vue:x" (Vue 3)');
+      } else if (info.kind === 'bind') {
+        ctx.flag('vue3', `<${t.name} ${a.name}>: on a plain element Vue 3 needs the component name prefixed with "vue:".`);
+      }
+    }
+  }
   // Vue 3 renamed the transition's enter-class / leave-class to enter-from-class / leave-from-class.
   if (kebab === 'transition' || kebab === 'transition-group') {
     for (const a of t.live) {
@@ -1270,6 +1360,19 @@ function genericRules(t, ctx) {
     if (m) ctx.flag('not-ported', `v-b-${m[1]}: not in BootstrapVueNext; use VueUse's ${m[1] === 'visible' ? 'useElementVisibility' : 'useElementHover'}.`);
     tooltipModifiers(a, ctx);
     scrollspy(a, ctx);
+    if (attrInfo(a.name).kind === 'on' && a.value) {
+      const v = refCalls(a.value, ctx);
+      if (v !== a.value) Object.assign(a, { value: v, dirty: true });
+    }
+  }
+  // Vue 3 evaluates v-if before v-for on the same element, so v-if can't see the loop variables.
+  const vFor = t.live.find(a => a.name === 'v-for');
+  const vIf = t.live.find(a => a.name === 'v-if');
+  if (vFor && vIf && vFor.value && vIf.value) {
+    const vars = (/^\s*\(?([^)]*?)\)?\s+(?:in|of)\s/.exec(vFor.value)?.[1] ?? '').split(/[\s,{}[\]:]+/).filter(n => /^[A-Za-z_$][\w$]*$/.test(n));
+    if (vars.some(n => new RegExp(`(?<![\\w$.])${escapeRe(n)}(?![\\w$])`).test(vIf.value))) {
+      ctx.flag('vue3', `<${t.name} v-for v-if>: Vue 3 runs v-if before v-for, so v-if="${vIf.value}" can't see ${vars.join(', ')}. Filter the list in a computed property, or move v-for to a <template> around the element.`);
+    }
   }
   if (t.name === 'template') {
     convertTemplateSlot(t, ctx);
@@ -1346,6 +1449,51 @@ function tooltipModifiers(a, ctx) {
 // BootstrapVueNext's v-b-scrollspy takes the content element as its argument or value and watches
 // that element's direct children with an id (IntersectionObserver); BootstrapVue's offset and
 // method modifiers and options are ignored.
+// Template ref methods that changed, for refs whose component the SFC's template shows.
+const REF_METHODS = {
+  'b-carousel': { setSlide: 'slideTo', start: 'resume' },
+  'b-form-input': Object.fromEntries(['select', 'setSelectionRange', 'setRangeText', 'setCustomValidity', 'checkValidity', 'reportValidity'].map(m => [m, `element.${m}`])),
+};
+REF_METHODS['b-form-textarea'] = REF_METHODS['b-form-input'];
+const TAB_METHODS = /^(?:activateTab|nextTab|previousTab|firstTab|lastTab)$/;
+const REF_RE = String.raw`(\$refs(?:\.([\w$]+)|\[\s*['"]([\w$-]+)['"]\s*\])\??\.)`;
+
+function refCalls(src, ctx) {
+  const refs = ctx.refs;
+  if (!refs?.size || !src.includes('$refs')) return src;
+  const flag = (rule, msg) => ctx.flag(rule, msg) ?? '';
+  src = src.replace(new RegExp(String.raw`${REF_RE}\$emit\(\s*(['"])(open|close|enable|disable)\4\s*\)`, 'g'), (all, pre, n1, n2, q, ev) => {
+    const tag = refs.get(n1 ?? n2);
+    if (tag !== 'b-tooltip' && tag !== 'b-popover') return all;
+    if (ev === 'enable' || ev === 'disable') return flag('verify-props', `$refs.${n1 ?? n2}.$emit('${ev}'): gone; keep the ${tag.slice(2)} from showing with v-model or manual instead.`) + all;
+    ctx.change(`$refs.x.$emit('${ev}') → ${ev === 'open' ? 'show' : 'hide'}() (<${tag}>)`);
+    return `${pre}${ev === 'open' ? 'show' : 'hide'}()`;
+  });
+  return src.replace(new RegExp(String.raw`${REF_RE}([\w$]+)(?=\s*\()`, 'g'), (all, pre, n1, n2, method) => {
+    const tag = refs.get(n1 ?? n2);
+    if (tag === 'b-tabs' && TAB_METHODS.test(method)) {
+      return flag('verify-props', `$refs.${n1 ?? n2}.${method}(): BTabs has no methods; bind v-model:index and set the index instead.`) + all;
+    }
+    const to = REF_METHODS[tag]?.[method];
+    if (!to) return all;
+    ctx.change(`$refs.x.${method}() → ${to}() (<${tag}>)`);
+    return pre + to;
+  });
+}
+
+// ref="name" → the component's kebab name (aliases resolved), from the template of an SFC.
+function templateRefs(sfc) {
+  const refs = new Map();
+  const tpl = sfc.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, '');
+  for (const m of tpl.matchAll(TAG_RE)) {
+    const ref = parseAttrs(m[2]).find(a => a.name === 'ref' && a.value);
+    if (!ref) continue;
+    const kebab = toKebab(m[1]);
+    refs.set(ref.value, BV_ALIASES[kebab] ?? kebab);
+  }
+  return refs;
+}
+
 function scrollspy(a, ctx) {
   const m = /^v-b-scrollspy(?::([\w-]+))?((?:\.[\w-]+)*)$/.exec(a.name);
   if (!m) return;
@@ -2114,7 +2262,13 @@ function transformScript(src, fc, ts = false) {
       flags.push(fc.flag('plugin-setup', `Removed the default import ${def} (the BootstrapVue plugin): register BootstrapVueNext with app.use(createBootstrap()).`));
     }
     for (const spec of specs.split(',').map(s => s.trim()).filter(Boolean)) {
-      const [orig, alias] = spec.split(/\s+as\s+/);
+      const [written, alias] = spec.split(/\s+as\s+/);
+      // BootstrapVue's aliases (BBtn, BInput…) are imported under their full names.
+      const orig = BV_ALIAS_IMPORTS[written] ?? written;
+      if (orig !== written) {
+        fc.change(`import ${written} → ${orig}`);
+        if (!alias) renames.set(written, IMPORT_RENAMES[orig] ?? orig);
+      }
       if (IMPORT_RENAMES[orig]) {
         kept.push(alias ? `${IMPORT_RENAMES[orig]} as ${alias}` : IMPORT_RENAMES[orig]);
         if (!alias) renames.set(orig, IMPORT_RENAMES[orig]);
@@ -2129,7 +2283,7 @@ function transformScript(src, fc, ts = false) {
         if (IMPORT_NOT_PORTED.test(orig) || IMPORT_ICON.test(orig)) {
           flags.push(fc.flag('not-ported', `${orig} does not exist in bootstrap-vue-next: replace its usages, then drop it from this import.`));
         }
-        kept.push(spec);
+        kept.push(orig === written ? spec : alias ? `${orig} as ${alias}` : orig);
       }
     }
     fc.change("import from 'bootstrap-vue' → 'bootstrap-vue-next'");
@@ -2162,7 +2316,7 @@ function transformScript(src, fc, ts = false) {
   }
 
   const pluginNames = ['BootstrapVue', 'BootstrapVueIcons', 'IconsPlugin', '\\w+Plugin', ...plugins.map(escapeRe)];
-  src = src.replace(new RegExp(`\\b(?:Vue|app)\\.use\\(\\s*(?:${pluginNames.join('|')})\\b`, 'g'), m =>
+  src = src.replace(new RegExp(`\\b(?:Vue|app|localVue)\\.use\\(\\s*(?:${pluginNames.join('|')})\\b`, 'g'), m =>
     fc.flag('plugin-setup', 'BootstrapVue plugins are gone: use app.use(createBootstrap()) from bootstrap-vue-next (see the setup snippet above).') + m);
 
   // Selectors for Bootstrap's data attributes follow the data-bs-* rename made in templates.
@@ -2173,6 +2327,7 @@ function transformScript(src, fc, ts = false) {
 
   src = mapStringLiterals(src, s => mapCssVars(s, fc, true));
   src = tableFields(src, fc, ts);
+  src = refCalls(src, fc);
 
   // Flags raised inside a value are placed in front of its key.
   const keyCtx = fc.scoped();
@@ -2482,19 +2637,22 @@ function transformSass(src, fc, lang) {
 
   // Bootstrap 4's media-breakpoint-down(md) and breakpoint-max(md) meant "below lg"; Bootstrap 5's
   // mean "below md". xl had no upper bound in Bootstrap 4, and has one (xxl) in Bootstrap 5.
-  const next = { xs: 'sm', sm: 'md', md: 'lg', lg: 'xl' };
-  const shift = (m, pre, bp) => {
-    if (bp === 'xl') return fc.flag('scss', `${m.trim()}…): in Bootstrap 4 this had no upper bound; pick the Bootstrap 5 breakpoint you mean (xxl is < 1400px).`) + m;
-    fc.change('media-breakpoint-down/between, breakpoint-max(): upper bound shifted to the Bootstrap 5 meaning');
-    return pre + next[bp];
-  };
-  src = src.replace(/(media-breakpoint-down\(\s*)(xs|sm|md|lg|xl)\b/g, shift);
-  src = src.replace(/(media-breakpoint-between\(\s*[\w-]+\s*,\s*)(xs|sm|md|lg|xl)\b/g, shift);
-  src = src.replace(/((?<![\w-])breakpoint-max\(\s*)(xs|sm|md|lg|xl)\b/g, shift);
-  src = src.replace(/media-breakpoint-only(\(\s*xl\s*[,)])/g, (_, rest) => {
-    fc.change('media-breakpoint-only(xl) → media-breakpoint-up(xl) (xl has an upper bound in Bootstrap 5)');
-    return `media-breakpoint-up${rest}`;
-  });
+  // A re-run on a migrated project (opts.rerun) skips this: the code already has the Bootstrap 5 meaning.
+  if (!fc.opts.rerun) {
+    const next = { xs: 'sm', sm: 'md', md: 'lg', lg: 'xl' };
+    const shift = (m, pre, bp) => {
+      if (bp === 'xl') return fc.flag('scss', `${m.trim()}…): in Bootstrap 4 this had no upper bound; pick the Bootstrap 5 breakpoint you mean (xxl is < 1400px).`) + m;
+      fc.change('media-breakpoint-down/between, breakpoint-max(): upper bound shifted to the Bootstrap 5 meaning');
+      return pre + next[bp];
+    };
+    src = src.replace(/(media-breakpoint-down\(\s*)(xs|sm|md|lg|xl)\b/g, shift);
+    src = src.replace(/(media-breakpoint-between\(\s*[\w-]+\s*,\s*)(xs|sm|md|lg|xl)\b/g, shift);
+    src = src.replace(/((?<![\w-])breakpoint-max\(\s*)(xs|sm|md|lg|xl)\b/g, shift);
+    src = src.replace(/media-breakpoint-only(\(\s*xl\s*[,)])/g, (_, rest) => {
+      fc.change('media-breakpoint-only(xl) → media-breakpoint-up(xl) (xl has an upper bound in Bootstrap 5)');
+      return `media-breakpoint-up${rest}`;
+    });
+  }
 
   // Mixins. Ones your project defines itself are left alone.
   for (const [name, selector] of Object.entries(SASS_HOVER_MIXINS)) {
@@ -2670,6 +2828,7 @@ function bootstrapPartials(src, fc, sass) {
 function transformSfc(src, fc) {
   const pug = /<template\b[^>]*\blang\s*=\s*["']pug["']/i.test(src);
   fc.functions = scriptFunctions(src);
+  fc.refs = templateRefs(src);
   fc.hasTable = /<(?:b-table|BTable)\b/.test(src);
   const tpl = s => (pug ? s : transformTemplate(s, fc));
   const block = /(<(script|style)\b([^>]*)>)([\s\S]*?)(<\/\2\s*>)/gi;
@@ -2832,6 +2991,7 @@ function buildReport({ baseDir, opts, results, pkg, iconsUsed }) {
   L.push(`- Files scanned: ${results.length}`);
   L.push(`- Files ${opts.write ? 'changed' : 'that would change'}: ${changed.length} (${edits} automatic edits)`);
   L.push(`- Items to review by hand: ${flags.length} in ${new Set(flags.map(f => f.file)).size} files`, '');
+  if (opts.rerun) L.push('A re-run on a project already migrated (.bs5-migrate.json), so the Sass breakpoint shift was skipped.', '');
 
   L.push('## Next steps', '');
   if (pkg) {
@@ -2955,13 +3115,21 @@ function main() {
   const color = process.stdout.isTTY;
   const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
 
+  let previous = null;
+  if (fs.existsSync(marker)) {
+    try {
+      previous = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    } catch {
+      previous = {};
+    }
+    opts.rerun = true;
+    const when = [previous.version && `bs5-migrate ${previous.version}`, previous.date?.slice(0, 10)].filter(Boolean).join(', ');
+    console.warn(paint(33, `${marker} shows this project was already migrated${when ? ` (${when})` : ''}: this run skips the Sass breakpoint shift, which must only happen once. If the code is back on Bootstrap 4, delete that file first.`));
+  }
   if (opts.write && !opts.force) {
-    if (fs.existsSync(marker)) fail(`${marker} shows this project was already migrated. Running again would shift Sass breakpoints twice; use --force if you are sure.`);
     const git = gitStatus(baseDir);
     if (git === null) console.warn(paint(33, 'Not a git repository: make a backup before writing.'));
     else if (git.trim()) fail('There are uncommitted git changes. Commit or stash them first so you can review and revert the codemod (or pass --force).');
-  } else if (!opts.write && fs.existsSync(marker)) {
-    console.warn(paint(33, `${marker} shows this project was already migrated: Sass breakpoint shifts in this dry run would be applied twice.`));
   }
 
   const skip = new Set([fileURLToPath(import.meta.url), reportPath].map(p => path.resolve(p)));
@@ -3005,7 +3173,9 @@ function main() {
   const pkg = analyzePackage(baseDir, iconsUsed);
   fs.writeFileSync(reportPath, buildReport({ baseDir, opts, results, pkg, iconsUsed }));
   if (opts.write && changed.length) {
-    fs.writeFileSync(marker, JSON.stringify({ tool: 'bs5-migrate', version: VERSION, date: new Date().toISOString(), files: changed.map(r => r.rel) }, null, 2) + '\n');
+    const files = [...new Set([...(Array.isArray(previous?.files) ? previous.files : []), ...changed.map(r => r.rel)])];
+    const first = previous ? { firstVersion: previous.firstVersion ?? previous.version, firstDate: previous.firstDate ?? previous.date } : {};
+    fs.writeFileSync(marker, JSON.stringify({ tool: 'bs5-migrate', version: VERSION, date: new Date().toISOString(), ...first, files }, null, 2) + '\n');
   }
   console.log(`\n${results.length} files scanned, ${changed.length} ${opts.write ? 'changed' : 'would change'}, ${flagCount} items to review by hand.`);
   console.log(`Report: ${reportPath}`);
@@ -3035,9 +3205,10 @@ function findProjectMixins(sources) {
 }
 
 // Migrates one file's text: { output, flags: [{ rule, msg, line, text }], changes: { label: count } }.
-function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [], projectVars = [], projectCssProps = [] } = {}) {
+// rerun: the project was migrated before, so the Sass breakpoint shift is skipped.
+function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [], projectVars = [], projectCssProps = [], rerun = false } = {}) {
   const cssProps = new Set([...projectCssProps, ...findProjectCssProps([{ original: source }])]);
-  const fc = new FileCtx(filename, { icons, projectMixins: new Set(projectMixins), projectVars: new Set(projectVars), projectCssProps: cssProps });
+  const fc = new FileCtx(filename, { icons, rerun, projectMixins: new Set(projectMixins), projectVars: new Set(projectVars), projectCssProps: cssProps });
   const { text, flags } = resolveSentinels(transformFile(source, path.extname(filename).toLowerCase(), fc), fc);
   return { output: text, flags, changes: Object.fromEntries(fc.changes) };
 }

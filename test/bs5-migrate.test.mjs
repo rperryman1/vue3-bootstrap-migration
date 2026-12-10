@@ -713,3 +713,86 @@ describe('Third review (1.4.0)', () => {
     assert.strictEqual(tpl('<transition enter-class="a" leave-class="b"></transition>'), '<transition enter-from-class="a" leave-from-class="b"></transition>');
   });
 });
+
+describe('Fourth review (1.5.0)', () => {
+  test("BootstrapVue's aliases become the full names, and the usual rules apply", () => {
+    assert.strictEqual(tpl('<b-btn block>x</b-btn><BDd text="x"><BDdItem>a</BDdItem></BDd>'),
+      '<b-button class="w-100">x</b-button><BDropdown text="x"><BDropdownItem>a</BDropdownItem></BDropdown>');
+    assert.strictEqual(tpl('<b-input v-model="a" lazy></b-input>'), '<b-form-input v-model.lazy="a"></b-form-input>');
+    assert.match(migrate("import { BBtn, BInput as I } from 'bootstrap-vue';\nexport default { components: { BBtn, I } };", 'x.js').output,
+      /import \{ BButton, BFormInput as I \} from 'bootstrap-vue-next';\nexport default \{ components: \{ BButton, I \} \};/);
+  });
+
+  test('template ref methods that changed', () => {
+    const sfc = `<template><b-carousel ref="car"></b-carousel><b-tabs ref="tabs"></b-tabs><b-input ref="inp"></b-input><b-tooltip ref="tip"></b-tooltip><b-button @click="$refs.car.setSlide(2)">x</b-button></template>
+<script>
+export default { methods: { a() { this.$refs.tip.$emit('open'); this.$refs.car.start(); this.$refs.tabs.nextTab(); this.$refs.inp.select(); this.$refs.other.start(); } } };
+</script>`;
+    const r = migrate(sfc);
+    assert.match(r.output, /\$refs\.car\.slideTo\(2\)/);
+    assert.match(r.output, /this\.\$refs\.tip\.show\(\); this\.\$refs\.car\.resume\(\); this\.\$refs\.tabs\.nextTab\(\); this\.\$refs\.inp\.element\.select\(\); this\.\$refs\.other\.start\(\)/);
+    assert.ok(r.flags.some(f => /BTabs has no methods/.test(f.msg)));
+  });
+
+  test('<template v-for> keys move up when the children share one', () => {
+    assert.strictEqual(tpl('<template v-for="x in xs"><div :key="x.id">a</div><span :key="x.id">b</span></template>'),
+      '<template v-for="x in xs" :key="x.id"><div>a</div><span>b</span></template>');
+    const flags = tplFlags('<template v-for="y in ys"><p :key="y.a">a</p><p :key="y.b">b</p></template>');
+    assert.match(flags[0], /keys differ here/);
+    assert.deepStrictEqual(compileErrors(tpl('<template v-for="x in xs"><div :key="x.id">a</div></template>')), []);
+  });
+
+  test('v-if next to v-for, and is on plain elements', () => {
+    assert.match(tplFlags('<li v-for="(z, i) in zs" v-if="z.ok" :key="i"></li>')[0], /runs v-if before v-for/);
+    assert.deepStrictEqual(tplFlags('<li v-for="z in zs" v-if="show" :key="z"></li>'), []);
+    assert.strictEqual(tpl('<table><tr is="my-row"></tr></table>'), '<table><tr is="vue:my-row"></tr></table>');
+  });
+
+  test('Vue Test Utils: createLocalVue and localVue.use are flagged', () => {
+    const msgs = messages("const localVue = createLocalVue();\nlocalVue.use(BootstrapVue);", 'x.spec.js');
+    assert.ok(msgs.some(m => /removed createLocalVue/.test(m)));
+    assert.ok(msgs.some(m => /BootstrapVue plugins are gone/.test(m)));
+  });
+});
+
+describe('Running again on a migrated project', () => {
+  const SCSS = '.a { @include media-breakpoint-down(md) { b: c; } }\n';
+
+  test('a re-run skips the breakpoint shift', () => {
+    assert.match(migrate(SCSS, 'x.scss').output, /media-breakpoint-down\(lg\)/);
+    assert.strictEqual(migrateSource(SCSS, { filename: 'x.scss', rerun: true }).output, SCSS);
+  });
+
+  test("table slot data isn't renamed twice", () => {
+    const once = tpl('<b-table><template #row-details="{ item, toggleDetails }">x</template></b-table>');
+    assert.match(once, /\{ item, toggleExpansion: toggleDetails \}/);
+    assert.strictEqual(tpl(once), once);
+  });
+
+  test('the CLI skips the shift when .bs5-migrate.json is there, and keeps its history', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const script = new URL('../bs5-migrate.mjs', import.meta.url);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bs5-migrate-'));
+    try {
+      const file = path.join(dir, 'x.scss');
+      fs.writeFileSync(file, SCSS);
+      execFileSync(process.execPath, [script.pathname.replace(/^\/(\w:)/, '$1'), dir, '--write'], { stdio: 'pipe' });
+      assert.match(fs.readFileSync(file, 'utf8'), /media-breakpoint-down\(lg\)/);
+      const first = JSON.parse(fs.readFileSync(path.join(dir, '.bs5-migrate.json'), 'utf8'));
+      fs.writeFileSync(path.join(dir, 'y.scss'), '.ml-3 { a: b; }\n');
+
+      const out = execFileSync(process.execPath, [script.pathname.replace(/^\/(\w:)/, '$1'), dir, '--write'], { stdio: 'pipe' }).toString();
+      assert.match(fs.readFileSync(file, 'utf8'), /media-breakpoint-down\(lg\)/);
+      const marker = JSON.parse(fs.readFileSync(path.join(dir, '.bs5-migrate.json'), 'utf8'));
+      assert.strictEqual(marker.firstDate, first.date);
+      assert.deepStrictEqual(marker.files, ['x.scss', 'y.scss']);
+      assert.match(fs.readFileSync(path.join(dir, 'bs5-migration-report.md'), 'utf8'), /breakpoint shift was skipped/);
+      assert.match(out, /files scanned/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

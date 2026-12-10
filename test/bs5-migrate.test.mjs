@@ -337,8 +337,8 @@ describe('BootstrapVueNext 1.4 props and models', () => {
     assert.strictEqual(tpl('<b-sidebar id="s" right></b-sidebar>'), '<b-offcanvas id="s" placement="end" no-backdrop body-scrolling></b-offcanvas>');
     assert.strictEqual(tpl('<b-sidebar backdrop></b-sidebar>'), '<b-offcanvas body-scrolling></b-offcanvas>');
     assert.strictEqual(tpl('<b-sidebar :backdrop="dim"></b-sidebar>'), '<b-offcanvas :no-backdrop="!(dim)" body-scrolling></b-offcanvas>');
-    assert.strictEqual(tpl('<b-toast v-model="t" no-auto-hide></b-toast>'), '<b-toast v-model="t"></b-toast>');
-    assert.deepStrictEqual(tplFlags('<b-toast v-model="t" no-auto-hide></b-toast>'), []);
+    assert.strictEqual(tpl('<b-toast v-model="t" no-auto-hide static></b-toast>'), '<b-toast v-model="t"></b-toast>');
+    assert.deepStrictEqual(tplFlags('<b-toast v-model="t" no-auto-hide static></b-toast>'), []);
     const flags = tplFlags('<b-toast v-model="t" auto-hide-delay="3000" toaster="b-toaster-top-right"></b-toast>');
     assert.match(flags[0], /v-model to a number of milliseconds to keep auto-hiding, and remove auto-hide-delay/);
     assert.match(flags[1], /toaster: gone; <BApp> places toasts/);
@@ -606,5 +606,110 @@ describe('Vue 3 deep selectors', () => {
     const source = '.k {\n  ::v-deep {\n    .m { x: 1; }\n  }\n}';
     assert.strictEqual(scss(source), source);
     assert.deepStrictEqual(flagsOf(source, 'x.scss').map(f => [f.line, f.rule]), [[2, 'vue3']]);
+  });
+});
+
+describe('Icon names and deprecated text colours (1.4.0)', () => {
+  test('BootstrapVue icon names that bootstrap-icons hyphenates are renamed', () => {
+    const out = html('<b-icon-dice1></b-icon-dice1><BIconGrid3x3Gap /><b-icon icon="link45deg"></b-icon><b-icon :icon="ok ? \'wifi2\' : \'check2\'"></b-icon>');
+    assert.match(out, /bi-dice-1/);
+    assert.match(out, /bi-grid-3x3-gap/);
+    assert.match(out, /bi-link-45deg/);
+    assert.match(out, /'wifi-2'/);
+    assert.match(out, /'check2'/);
+  });
+
+  test('cloud-haze1 becomes bi-cloud-haze and is flagged', () => {
+    const r = migrate('<b-icon-cloud-haze1></b-icon-cloud-haze1>', 'x.html');
+    assert.match(r.output, /bi-cloud-haze"/);
+    assert.match(r.flags[0].msg, /cloud-haze1 is not in bootstrap-icons/);
+  });
+
+  test('text-black-50 / text-white-50 use text-opacity-50', () => {
+    assert.match(html('<p class="text-white-50">x</p>'), /class="text-white text-opacity-50"/);
+  });
+});
+
+describe('Third review (1.4.0)', () => {
+  test('table fields: nested keys get an accessor, formatters take one object', () => {
+    const src = [
+      'const fields = [',
+      "  { key: 'name.first', label: 'First' },",
+      "  { key: 'amount', formatter: (value, key, item) => value.toFixed(2) },",
+      "  { key: 'date', formatter: fmtDate },",
+      "  { key: 'x', formatter: 'fmtX' },",
+      "  'address.city',",
+      '];',
+    ].join('\n');
+    const r = migrate(src, 'x.js');
+    assert.match(r.output, /key: 'name\.first', accessor: \(item\) => item\.name\?\.first, label/);
+    assert.match(r.output, /formatter: \(\{ value, key, item \}\) => value\.toFixed/);
+    assert.match(r.output, /formatter: \(\{ value, key, item \}\) => fmtDate\(value, key, item\)/);
+    assert.match(r.output, /\{ key: 'address\.city', accessor: \(item\) => item\.address\?\.city \}/);
+    assert.match(r.flags[0].msg, /formatter 'fmtX': BootstrapVueNext takes a function only/);
+    assert.match(migrate(src, 'x.ts').output, /accessor: \(item: any\) =>/);
+  });
+
+  test('objects that are not table fields are left alone', () => {
+    const src = "const nav = [{ key: 'nav.home', to: '/' }];\nconst chart = { formatter: (v, ctx) => v };";
+    assert.strictEqual(migrate(src, 'x.js').output, src);
+  });
+
+  test('a method bound to :items becomes :provider', () => {
+    const sfc = '<template><b-table :items="loadRows"></b-table><b-table :items="rows"></b-table></template>\n<script>\nexport default { methods: {\n  loadRows(ctx) { return [] },\n} }\n</script>';
+    const r = migrate(sfc);
+    assert.match(r.output, /<b-table :provider="loadRows"><\/b-table><b-table :items="rows">/);
+    assert.ok(r.flags.some(f => /the callback argument is gone/.test(f.msg)));
+  });
+
+  test('template toasts are flagged; static is removed', () => {
+    assert.ok(tplFlags('<b-toast v-model="t" no-auto-hide></b-toast>').some(m => /renders it where it is in the template/.test(m)));
+  });
+
+  test('Popper placement and boundary values', () => {
+    assert.strictEqual(tpl('<b-tooltip placement="topleft" boundary="window"></b-tooltip>'), '<b-tooltip placement="top-start" boundary="viewport"></b-tooltip>');
+    assert.strictEqual(tpl('<b-dropdown boundary="scrollParent"></b-dropdown>'), '<b-dropdown></b-dropdown>');
+    assert.strictEqual(tpl(`<b-popover :placement="up ? 'topright' : 'bottom'"></b-popover>`), `<b-popover :placement="up ? 'top-end' : 'bottom'"></b-popover>`);
+  });
+
+  test('options given as an object', () => {
+    assert.strictEqual(tpl(`<b-form-select :options="{ a: 'Apple', 2: 'Two' }"></b-form-select>`),
+      `<b-form-select :options="[{ value: 'a', text: 'Apple' }, { value: '2', text: 'Two' }]"></b-form-select>`);
+    assert.match(tplFlags('<b-form-radio-group :options="{ a: label }"></b-form-radio-group>')[0], /array only/);
+  });
+
+  test('non-column children of a row are flagged once per row', () => {
+    const flags = tplFlags('<b-row><div class="d-flex">a</div><b-form-group></b-form-group><b-col>c</b-col><my-col></my-col></b-row><div class="row"><template v-for="x in xs"><div class="col-6"></div></template><div class="w-100"></div></div>');
+    assert.strictEqual(flags.length, 1);
+    assert.match(flags[0], /<div> \(and 1 more\) directly inside a \.row/);
+  });
+
+  test('portal-vue is flagged', () => {
+    assert.match(tplFlags('<portal to="x">a</portal>')[0], /Teleport/);
+    assert.match(messages("import PortalVue from 'portal-vue'", 'x.js')[0], /portal-vue/);
+  });
+
+  test('Bootstrap 4 CSS variables are --bs-*, unless the project defines them', () => {
+    assert.strictEqual(scss('a { color: var(--primary); font-family: var(--font-family-monospace); max-width: var(--breakpoint-md); }'),
+      'a { color: var(--bs-primary); font-family: var(--bs-font-monospace); max-width: var(--bs-breakpoint-md); }');
+    assert.strictEqual(scss(':root { --primary: red; }\na { color: var(--primary); }'), ':root { --primary: red; }\na { color: var(--primary); }');
+    assert.match(migrate("getComputedStyle(el).getPropertyValue('--danger')", 'x.js').output, /'--bs-danger'/);
+    assert.strictEqual(tpl('<p style="color: var(--success)"></p>'), '<p style="color: var(--bs-success)"></p>');
+  });
+
+  test("BootstrapVue's Sass variables are flagged", () => {
+    const flags = flagsOf('$b-table-sort-icon-bg-width: 1rem;\n.x { width: $b-avatar-size; }', 'x.scss');
+    assert.match(flags[0].msg, /BootstrapVue setting that BootstrapVueNext doesn't read/);
+    assert.match(flags[1].msg, /undefined once bootstrap-vue's Sass is gone/);
+  });
+
+  test('v-b-scrollspy is flagged', () => {
+    assert.match(tplFlags('<nav v-b-scrollspy:content.20></nav>')[0], /\.20 is ignored/);
+  });
+
+  test('Vue 3 transition classes', () => {
+    assert.strictEqual(scss('.fade-enter-active { a: b; }\n.fade-enter, .fade-leave-to { c: d; }\n.btn-enter { e: f; }'),
+      '.fade-enter-active { a: b; }\n.fade-enter-from, .fade-leave-to { c: d; }\n.btn-enter { e: f; }');
+    assert.strictEqual(tpl('<transition enter-class="a" leave-class="b"></transition>'), '<transition enter-from-class="a" leave-from-class="b"></transition>');
   });
 });

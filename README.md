@@ -101,6 +101,8 @@ Besides the renamed and removed classes (`ml-*` → `ms-*`, `float-left` → `fl
 | `<small class="form-text">` | `+ d-block` | `.form-text` no longer sets `display: block` |
 | `<a class="text-primary">` (also `router-link`, `b-link`) | `link-primary` | `.text-*` no longer darkens links on hover |
 | `text-muted` | `text-body-secondary` | Deprecated in 5.3 |
+| `text-black-50`, `text-white-50` | `text-black text-opacity-50`, `text-white text-opacity-50` | Deprecated in 5.3 |
+| `var(--primary)`, `var(--breakpoint-md)`, `var(--font-family-monospace)`, also in `style` attributes and JavaScript strings | `var(--bs-primary)`, `var(--bs-breakpoint-md)`, `var(--bs-font-monospace)` | Bootstrap 4's 28 `:root` variables. One your project defines itself (`--primary: …`) stays as it is |
 | `sr-only sr-only-focusable` | `visually-hidden-focusable` | `.visually-hidden` would keep a skip link hidden while it has focus |
 | `bs-tooltip-left`, `bs-popover-right` | `bs-tooltip-start`, `bs-popover-end` | |
 | CSS `.tooltip .arrow`, `.popover .arrow` (also nested) | `.tooltip-arrow`, `.popover-arrow` | A bare `.arrow` is your own class and stays |
@@ -157,6 +159,13 @@ The component rules follow BootstrapVueNext 1.4, checked against its type defini
 | `<b-avatar badge-top badge-left>` | `badge-placement="top-start"` | |
 | `<b-card overlay>` | `img-placement="overlay"` | |
 | `<b-popover content>`, `custom-class`, `container="app"` (the last two also on `<b-tooltip>`) | `body`, `class`, `teleport-to="#app"` | `teleport-to` takes a CSS selector |
+| `<b-tooltip>` / `<b-popover>` `placement="topleft"`, `boundary="window"`, `boundary="scrollParent"` (also on dropdowns) | `placement="top-start"`, `boundary="viewport"`, removed (the default) | Floating UI names; string literals in bound values too |
+| `<b-form-select :options="{ a: 'Apple' }">` (also checkbox and radio groups, datalists) | `:options="[{ value: 'a', text: 'Apple' }]"` | Options are arrays only. Objects that aren't plain strings are reported |
+| `<b-toast static>` | `<b-toast>` | BootstrapVueNext toasts render in place |
+| `<b-table :items="loadRows">`, where `loadRows` is a method or function in the SFC | `:provider="loadRows"` | Reported too: the provider's arguments changed |
+| Table field `{ key: 'name.first' }`, or `'name.first'` in a `fields` array | `{ key: 'name.first', accessor: (item) => item.name?.first }` | BootstrapVueNext reads `item[key]`, so a nested key showed nothing |
+| Table field `formatter: (value, key, item) => …`, `formatter(value) {…}`, `formatter: fmt` | `formatter: ({ value, key, item }) => …`, `formatter({ value }) {…}`, `formatter: ({ value, key, item }) => fmt(value, key, item)` | The formatter gets one object. In TypeScript the parameter is typed `any` |
+| `<b-icon-dice1>`, `icon="grid3x3-gap"`, `BIconLink45deg` | `bi-dice-1`, `bi-grid-3x3-gap`, `bi-link-45deg` | The 48 names bootstrap-icons writes with a hyphen; `cloud-haze1` becomes `bi-cloud-haze` and is reported |
 | `<b-carousel>` `label-next`, `label-prev`, `label-goto-slide`, `@sliding-start`, `@sliding-end` | `controls-next-text`, `controls-prev-text`, `indicators-button-label`, `@slide`, `@slid` | |
 | Slots `#modal-*`, `#dismiss`, `#toast-title`, `#emptyfiltered`, `#row-details` | `#*`, `#close`, `#title`, `#empty-filtered`, `#row-expansion` | On the components that renamed them |
 | `<b-table>` slot data `toggleDetails`, `detailsShowing` | `toggleExpansion`, `expansionShowing` | `{ toggleDetails }` becomes `{ toggleExpansion: toggleDetails }`, so the slot's code is unchanged |
@@ -172,6 +181,13 @@ Also reported, each with what to do instead:
 - Events that are gone: `<b-table @sort-changed @refreshed>`, `<b-tabs @changed>`, and `@enabled` / `@disabled` on tooltips and popovers. `@row-selected` now gets one row at a time; the selected rows are `v-model:selected-items`.
 - `v-b-tooltip` / `v-b-popover` modifiers the directive ignores (`.d500`, `.o10`, `.topleft`, `.nofade`, `.html`, `.v-danger`, a `:container` argument), with the value to pass instead, e.g. `{ delay: 500, placement: 'top-start' }`.
 - Sidebars without `bg-variant` / `text-variant`: BootstrapVue made them `bg-light text-dark`.
+- `<b-toast>` in a template: BootstrapVue moved it into a toaster at the top right, BootstrapVueNext renders it where it is (wrap it in a `.toast-container`, or use `useToast()`).
+- Table field formatters given as a method name (`formatter: 'fmt'`): BootstrapVueNext takes functions only.
+- `:options` objects that aren't plain strings.
+- `v-b-scrollspy`: it watches the direct children with an id of the content element, and ignores BootstrapVue's offset and method modifiers.
+- Elements other than columns directly inside a `.row` or `<b-row>`: Bootstrap 5 gives them `width: 100%`, so they span the row. Your own components, `w-100` row breaks and elements with a bound `:class` are left out.
+- BootstrapVue's Sass variables (`$b-*`, `$bv-*`), which BootstrapVueNext doesn't read.
+- portal-vue's `<portal>`, `<portal-target>` and imports: Vue 3 has `<Teleport>`.
 
 ### BootstrapVue classes in your CSS
 
@@ -193,6 +209,12 @@ The rest are reported with what to target instead: variant classes (`.b-toast-da
 - `.a >>> .b`, `.a /deep/ .b`, `.a::v-deep .b` and `::v-deep(.b)` become `.a :deep(.b)`, Vue 3's form (the old ones are deprecated). `::v-deep` around nested Sass rules is reported, and comments are left alone.
 - `[data-toggle]`, `[data-dismiss]`, `[data-ride]`, `[data-spy]` and `[data-slide]` selectors in script strings become `[data-bs-*]`, to match the markup.
 - Reported: `import $ from 'jquery'`, jQuery plugin calls (`$('#m').modal('show')`, `.tooltip()`, …), and imports of Bootstrap's own JavaScript (`bootstrap`, `bootstrap/dist/js/*`, `bootstrap/js/dist/*`), which BootstrapVueNext doesn't need. The report suggests removing `jquery` from package.json, so these would break.
+
+### Setup and Vue 3 transitions
+
+`createBootstrap()` doesn't register components or directives the way `Vue.use(BootstrapVue)` did, so the report shows the `unplugin-vue-components` setup with `BootstrapVueNextResolver`, and installs it. It also warns about a Vue older than 3.5.13 and about a `portal-vue` that your own code may still use.
+
+Vue 3 renamed the transition classes `.x-enter` / `.x-leave` to `.x-enter-from` / `.x-leave-from`. Selectors are renamed where the stylesheet has the same transition's `-active` or `-to` classes, and `<transition enter-class leave-class>` becomes `enter-from-class` / `leave-from-class`.
 
 ## migrate-slots.mjs
 

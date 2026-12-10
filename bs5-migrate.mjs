@@ -24,7 +24,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 // ─── Bootstrap 4 → 5 classes ─────────────────────────────────────────────────
 
@@ -35,6 +35,8 @@ const VERSION = '1.3.0';
 // cssNote: CSS rules for the old class are renamed and flagged with this note.
 const CLASS_EXACT = {
   'text-muted': { to: 'text-body-secondary' },
+  'text-black-50': { to: 'text-black text-opacity-50' },
+  'text-white-50': { to: 'text-white text-opacity-50' },
   'dropright': { to: 'dropend' },
   'dropleft': { to: 'dropstart' },
   'carousel-item-left': { to: 'carousel-item-start' },
@@ -622,6 +624,7 @@ const IMPORT_NOT_PORTED = /^(BJumbotron|BMedia\w*|BEmbed|BCalendar|BFormDatepick
 
 // Usages that need hand work, checked in scripts and in template expressions.
 const CODE_FLAGS = [
+  [/\b(?:from\s*|import\s*|require\(\s*)(['"])portal-vue\1/g, 'vue3', "portal-vue: Vue 3 has <Teleport> built in, and the report suggests removing portal-vue; replace <portal> / <portal-target> and drop this import."],
   [/\bnew Vue\(/g, 'plugin-setup', 'Vue 3 entry: createApp(App).use(createBootstrap()).mount(…) replaces new Vue(…); see the setup snippet.'],
   [/\$bvModal\.msgBox(?:Ok|Confirm)\b/g, 'programmatic', '$bvModal.msgBox*: use await useModal().create({ body, title, okOnly }).show(), with <BApp> around the app.'],
   [/\$bvModal\.(?:show|hide)\b/g, 'programmatic', '$bvModal.show/hide(id): call show()/hide() on a template ref, or bind v-model on the <b-modal>.'],
@@ -925,6 +928,9 @@ class FileCtx {
   constructor(rel, opts) {
     this.rel = rel;
     this.opts = opts;
+    // Function names declared in an SFC's scripts, and whether its template has a <b-table>.
+    this.functions = new Set();
+    this.hasTable = false;
     this.flags = [];
     this.changes = new Map();
   }
@@ -941,11 +947,50 @@ class FileCtx {
   // For edits made inside a tag or expression: flags are collected and placed in front of it.
   scoped() {
     const pending = [];
-    return { pending, opts: this.opts, flag: (rule, msg) => pending.push(this.flag(rule, msg)), change: label => this.change(label) };
+    return { pending, opts: this.opts, functions: this.functions, flag: (rule, msg) => pending.push(this.flag(rule, msg)), change: label => this.change(label) };
   }
 }
 
 // ─── Templates ───────────────────────────────────────────────────────────────
+
+// Bootstrap 5 gives every direct child of a .row width: 100% and gutter padding (.row > *), so a
+// child without a column class now spans the row. One flag per row, at its first such child.
+// Components of your own, <template> (looked through), w-100 row breaks and bound classes are
+// given the benefit of the doubt.
+const ROW_SKIP_TAGS = new Set(['template', 'slot', 'transition', 'transition-group', 'component', 'br', 'wbr', 'script', 'style', 'b-col']);
+function rowChildren(src, fc) {
+  if (!/\brow\b|<(?:b-row|BRow|b-form-row|BFormRow)\b/.test(src)) return src;
+  const re = new RegExp(NESTING_SRC, 'g');
+  const stack = [];
+  const rows = [];
+  let m;
+  while ((m = re.exec(src))) {
+    if (m[1]) {
+      const i = stack.map(e => e.name).lastIndexOf(m[1]);
+      if (i >= 0) stack.length = i;
+      continue;
+    }
+    if (!m[2]) continue;
+    const name = m[2];
+    const kebab = toKebab(name);
+    const attrs = parseAttrs(m[3] ?? '');
+    const cls = (attrs.find(a => a.name === 'class')?.value ?? '').split(/\s+/);
+    const host = stack.at(-1)?.rowHost;
+    if (host && !ROW_SKIP_TAGS.has(kebab) && !(isComponentTag(name) && !kebab.startsWith('b-'))
+      && !cls.some(c => /^col(-|$)/.test(c) || c === 'w-100')
+      && !attrs.some(a => /^(?::|v-bind:)class$|^v-bind$/.test(a.name) || (a.name === 'type' && a.value === 'hidden'))) {
+      host.push({ index: m.index, name });
+    }
+    const isRow = kebab === 'b-row' || kebab === 'b-form-row' || cls.includes('row') || cls.includes('form-row');
+    const entry = { name, rowHost: isRow ? [] : kebab === 'template' ? stack.at(-1)?.rowHost : null };
+    if (isRow) rows.push(entry.rowHost);
+    if (!m[5] && !VOID_TAGS.has(name.toLowerCase())) stack.push(entry);
+  }
+  const inserts = rows.filter(r => r.length).map(r => [r[0].index, fc.flag('bs5-css',
+    `<${r[0].name}>${r.length > 1 ? ` (and ${r.length - 1} more)` : ''} directly inside a .row: Bootstrap 5 gives every child of a row width: 100% and gutter padding, so it now spans the row. Give it a column class (col-auto keeps it content-sized), or move it out of the row.`)]);
+  for (const [at, text] of inserts.sort((a, b) => b[0] - a[0])) src = src.slice(0, at) + text + src.slice(at);
+  return src;
+}
 
 function transformTemplate(src, fc) {
   if (!src.includes('<')) return src;
@@ -955,6 +1000,7 @@ function transformTemplate(src, fc) {
   src = src.replace(TAG_RE, (all, name, attrSrc, trail, self, offset, whole) =>
     processTag(all, name, attrSrc, trail, self === '/', fc, () => openElements(whole, offset), { src: whole, end: offset + all.length }));
   src = tableSlotData(src, fc);
+  src = rowChildren(src, fc);
   return src.replace(/\{\{([\s\S]*?)\}\}/g, (all, expr) =>
     (hasFilter(expr) ? fc.flag('vue3', 'Vue 3 removed filters ({{ value | filter }}): call a method instead.') : '') + all);
 }
@@ -1136,6 +1182,15 @@ function elementRules(t, kebab, ctx) {
   const cls = t.live.find(a => a.name === 'class' && a.value !== undefined);
   const list = cls ? cls.value.split(/\s+/).filter(Boolean) : [];
   const bound = t.live.some(a => /^(:|v-bind:)class$/.test(a.name));
+  // Vue 3 renamed the transition's enter-class / leave-class to enter-from-class / leave-from-class.
+  if (kebab === 'transition' || kebab === 'transition-group') {
+    for (const a of t.live) {
+      const m = /^(:|v-bind:)?(enter|leave)-class$/.exec(a.name);
+      if (!m) continue;
+      Object.assign(a, { name: `${m[1] ?? ''}${m[2]}-from-class`, dirty: true });
+      ctx.change('<transition> enter-class / leave-class → enter-from-class / leave-from-class (Vue 3)');
+    }
+  }
   // Bootstrap 5 styles selects with .form-select; .form-control on a <select> loses the arrow.
   if (t.name === 'select' && cls) {
     swapClasses(cls, /(^|\s)form-control(-sm|-lg)?(?=\s|$)/g, '$1form-select$2', '<select class="form-control"> → form-select', ctx);
@@ -1191,6 +1246,10 @@ function genericRules(t, ctx) {
       ctx.change(':prop.sync → v-model:prop');
     }
     if (a.value === undefined) continue;
+    if (info.kind === 'bind' || (info.kind === 'static' && info.prop === 'style')) {
+      const v = info.kind === 'static' ? mapCssVars(a.value, ctx) : mapStringLiterals(a.value, s => mapCssVars(s, ctx, true));
+      if (v !== a.value) Object.assign(a, { value: v, dirty: true });
+    }
     if (info.kind === 'static' && isClassProp(info.prop)) {
       const v = mapClassList(a.value, ctx);
       if (v !== a.value) Object.assign(a, { value: v, dirty: true });
@@ -1210,6 +1269,7 @@ function genericRules(t, ctx) {
     const m = /^v-b-(visible|hover)\b/.exec(a.name);
     if (m) ctx.flag('not-ported', `v-b-${m[1]}: not in BootstrapVueNext; use VueUse's ${m[1] === 'visible' ? 'useElementVisibility' : 'useElementHover'}.`);
     tooltipModifiers(a, ctx);
+    scrollspy(a, ctx);
   }
   if (t.name === 'template') {
     convertTemplateSlot(t, ctx);
@@ -1283,6 +1343,19 @@ function tooltipModifiers(a, ctx) {
   ctx.flag('verify-props', `${a.name}: ${parts.join('; ')}.`);
 }
 
+// BootstrapVueNext's v-b-scrollspy takes the content element as its argument or value and watches
+// that element's direct children with an id (IntersectionObserver); BootstrapVue's offset and
+// method modifiers and options are ignored.
+function scrollspy(a, ctx) {
+  const m = /^v-b-scrollspy(?::([\w-]+))?((?:\.[\w-]+)*)$/.exec(a.name);
+  if (!m) return;
+  const parts = [];
+  if (m[2]) parts.push(`${m[2].slice(1).split('.').map(x => `.${x}`).join(' ')} ${m[2].split('.').length > 2 ? 'are' : 'is'} ignored (tune rootMargin in the value instead)`);
+  if (!m[1] && !a.value) parts.push("with no element it watches nothing (BootstrapVue used the page): pass the content element's id as the argument");
+  if (/\b(?:offset|method|throttle)\s*:/.test(a.value ?? '')) parts.push('offset, method and throttle in the value are ignored');
+  ctx.flag('verify-props', `${a.name}: BootstrapVueNext watches the direct children with an id of the content element (the argument or value)${parts.length ? `; ${parts.join('; ')}` : ''}. Check the nav still highlights.`);
+}
+
 function convertTemplateSlot(t, ctx) {
   const slot = t.live.find(a => a.name === 'slot' && a.value !== undefined);
   const scope = t.live.find(a => (a.name === 'slot-scope' || a.name === 'scope') && a.value !== undefined);
@@ -1309,6 +1382,8 @@ function convertTemplateSlot(t, ctx) {
 
 function componentRules(t, kebab, ctx) {
   if (kebab === 'b-icon' || kebab.startsWith('b-icon-')) return convertIcon(t, kebab, ctx);
+  if (POPPER_TAGS.has(kebab)) popperValues(t, kebab, ctx);
+  if (OPTION_TAGS.has(kebab)) optionsObject(t, ctx);
   if (BVN_NOT_PORTED[kebab]) ctx.flag('not-ported', `<${t.name}>: ${BVN_NOT_PORTED[kebab]}`);
   if (BVN_MODEL[kebab]) convertModel(t, kebab, ctx);
   for (const [from, to] of Object.entries(BVN_PROP_RENAMES[kebab] ?? {})) renameProp(t, from, to, kebab, ctx);
@@ -1412,6 +1487,7 @@ function componentRules(t, kebab, ctx) {
       break;
     case 'b-table':
     case 'b-table-lite':
+      tableProvider(t, ctx);
       tableFlags(t, ctx);
       break;
     case 'b-alert':
@@ -1451,6 +1527,13 @@ function componentRules(t, kebab, ctx) {
       break;
     case 'b-card-group':
       if (t.has('deck') || t.has('columns')) ctx.flag('bs5-css', '<b-card-group deck/columns>: Bootstrap 5 removed card decks and columns; use the grid (row-cols-*).');
+      break;
+    case 'portal':
+    case 'mounting-portal':
+      ctx.flag('vue3', `<${t.name}> (portal-vue): use Vue 3's <Teleport to="#id"> instead.`);
+      break;
+    case 'portal-target':
+      ctx.flag('vue3', `<${t.name}> (portal-vue): replace it with an element that has an id, and point <Teleport to="#id"> at it.`);
       break;
     case 'b-modal':
       if (t.has('static')) ctx.flag('verify-props', '<b-modal static>: BootstrapVueNext teleports modals; check teleport-disabled / teleport-to.');
@@ -1668,6 +1751,15 @@ function toastRules(t, ctx) {
   for (const p of ['toaster', 'append-toast']) {
     for (const a of t.byProp(p)) ctx.flag('verify-props', `<${t.name}> ${a.name}: gone; <BApp> places toasts (useToast().create({ position: 'top-end' })).`);
   }
+  // BootstrapVue moved a toast into a toaster unless it was static; BootstrapVueNext renders it in place.
+  const stat = t.byProp('static');
+  stat.filter(isStaticTrue).forEach(a => {
+    t.remove(a);
+    ctx.change('<b-toast> static removed (BootstrapVueNext toasts render in place)');
+  });
+  if (!stat.some(isStaticTrue)) {
+    ctx.flag('verify-props', `<${t.name}>: BootstrapVue moved this toast into a toaster at the top right; BootstrapVueNext renders it where it is in the template. Wrap it in <div class="toast-container position-fixed top-0 end-0 p-3">, or create it with useToast().create().`);
+  }
 }
 
 // <b-img-lazy> / <b-card-img-lazy> → <b-img lazy> / <b-card-img lazy>, which use loading="lazy".
@@ -1692,6 +1784,70 @@ function sidesToPlacement(t, prefix, target, kebab, ctx) {
   ctx.change(`<${kebab}> ${prefix}top / bottom / left / right → ${target}`);
 }
 
+// Popper 1 values Floating UI doesn't know: placement="topleft" → "top-start", boundary="window" →
+// "viewport", boundary="scrollParent" → the default (clippingAncestors).
+const POPPER_TAGS = new Set(['b-tooltip', 'b-popover', 'b-dropdown', 'b-nav-item-dropdown']);
+const BOUNDARIES = { window: 'viewport', scrollParent: 'clippingAncestors' };
+function popperValues(t, kebab, ctx) {
+  const props = kebab === 'b-tooltip' || kebab === 'b-popover' ? [['placement', TOOLTIP_PLACEMENTS], ['boundary', BOUNDARIES]] : [['boundary', BOUNDARIES]];
+  for (const [prop, table] of props) {
+    for (const a of t.byProp(prop)) {
+      if (a.value === undefined) continue;
+      if (attrInfo(a.name).kind === 'static') {
+        const to = Object.hasOwn(table, a.value) ? table[a.value] : a.value;
+        if (to === a.value) continue;
+        if (to === 'clippingAncestors') {
+          t.remove(a);
+          ctx.change(`<${kebab}> boundary="scrollParent" removed (the default)`);
+          continue;
+        }
+        ctx.change(`<${kebab}> ${prop}="${a.value}" → "${to}"`);
+        Object.assign(a, { value: to, dirty: true });
+      } else {
+        const v = mapStringLiterals(a.value, s => (Object.hasOwn(table, s) ? table[s] : s));
+        if (v === a.value) continue;
+        Object.assign(a, { value: v, dirty: true });
+        ctx.change(`<${kebab}> :${prop} values → Floating UI names`);
+      }
+    }
+  }
+}
+
+// BootstrapVue also took options as an object ({ value: text }); BootstrapVueNext takes arrays only.
+// An inline object of plain strings is converted, anything else is flagged.
+const OPTION_TAGS = new Set(['b-form-select', 'b-form-checkbox-group', 'b-form-radio-group', 'b-form-datalist']);
+function optionsObject(t, ctx) {
+  for (const a of t.byProp('options')) {
+    const expr = (a.value ?? '').trim();
+    if (attrInfo(a.name).kind !== 'bind' || !expr.startsWith('{')) continue;
+    const q = litQuote(a.value);
+    const items = [];
+    const entries = expr.endsWith('}') ? expr.slice(1, -1).split(',').filter(s => s.trim()) : [];
+    const ok = entries.length > 0 && entries.every(e => {
+      const m = /^\s*(?:([A-Za-z_$][\w$]*|\d+)|(['"])([^'"]*)\2)\s*:\s*(['"])([^'"]*)\4\s*$/.exec(e);
+      if (m) items.push(`{ value: ${q}${m[1] ?? m[3]}${q}, text: ${q}${m[5]}${q} }`);
+      return Boolean(m);
+    });
+    if (ok) {
+      Object.assign(a, { value: `[${items.join(', ')}]`, dirty: true });
+      ctx.change(`<${toKebab(t.name)}> :options object → array`);
+    } else {
+      ctx.flag('verify-props', `<${t.name}> ${a.name}: BootstrapVueNext takes options as an array only: [{ value, text }, …].`);
+    }
+  }
+}
+
+// :items bound to a function was BootstrapVue's items provider; BootstrapVueNext has a provider prop.
+function tableProvider(t, ctx) {
+  for (const a of t.byProp('items')) {
+    const name = (a.value ?? '').trim();
+    if (attrInfo(a.name).kind !== 'bind' || !ctx.functions?.has(name) || t.has('provider')) continue;
+    Object.assign(a, { name: `${bindPrefix(a.name)}provider`, dirty: true });
+    ctx.change('<b-table> :items="provider function" → :provider');
+    ctx.flag('table', `<${t.name}> :provider="${name}" (was :items): the provider now gets one context { currentPage, perPage, filter, sortBy, signal } (sortBy is an array of { key, order }) and returns the items or a Promise of them; the callback argument is gone. Refresh it with the table ref's refresh().`);
+  }
+}
+
 function tableFlags(t, ctx) {
   if (t.has('sort-by') || t.has('sort-desc')) {
     ctx.flag('table', '<b-table> sorting: BootstrapVueNext binds v-model:sort-by as an array of { key, order: "asc" | "desc" }; sort-desc is gone.');
@@ -1703,6 +1859,20 @@ function tableFlags(t, ctx) {
     ctx.flag('table', '<b-table> provider props: items-provider functions moved to a separate provider prop; check paging, sorting and filtering.');
   }
   if (t.has('sort-compare')) ctx.flag('table', '<b-table sort-compare>: check how your BootstrapVueNext version customises sorting.');
+}
+
+// BootstrapVue icon names that bootstrap-icons writes with a hyphen before the number
+// (dice1 → dice-1, grid3x3-gap → grid-3x3-gap). Checked against bootstrap-icons 1.13.
+const ICON_HYPHEN = /^(arrow90deg-(down|left|right|up)|badge[348][dk]|credit-card2-(back|front)|diagram[23]|dice[1-6]|grid(1x2|3x2|3x3)(-gap)?|link45deg|reception[0-4]|signpost2|wifi[12])(-fill)?$/;
+function iconName(name, ctx) {
+  if (name === 'cloud-haze1') {
+    ctx.flag('icons', 'cloud-haze1 is not in bootstrap-icons: bi-cloud-haze is the closest; check it.');
+    return 'cloud-haze';
+  }
+  if (!ICON_HYPHEN.test(name)) return name;
+  const to = name.replace(/([a-z])(\d)/, '$1-$2');
+  ctx.change(`icon ${name} → ${to}`);
+  return to;
 }
 
 function convertIcon(t, kebab, ctx) {
@@ -1720,16 +1890,13 @@ function convertIcon(t, kebab, ctx) {
     }
     if (attrInfo(a.name).kind === 'bind') {
       const q = litQuote(a.value);
-      dynCls.push(`${q}bi-${q} + (${a.value})`);
+      dynCls.push(`${q}bi-${q} + (${mapStringLiterals(a.value, s => iconName(s, ctx))})`);
     } else {
-      staticCls.push(`bi-${a.value}`);
+      staticCls.push(`bi-${iconName(a.value, ctx)}`);
     }
     t.remove(a);
   } else {
-    if (/^[A-Z]/.test(t.name) && /\d/.test(t.name)) {
-      ctx.flag('icons', `<${t.name}>: check the icon name bi-${kebab.slice(7)} (digits in PascalCase names are ambiguous).`);
-    }
-    staticCls.push(`bi-${kebab.slice(7)}`);
+    staticCls.push(`bi-${iconName(kebab.slice(7), ctx)}`);
   }
   for (const a of t.byProp('variant')) {
     if (attrInfo(a.name).kind === 'bind') {
@@ -1773,7 +1940,154 @@ function convertIcon(t, kebab, ctx) {
 
 // ─── Scripts ─────────────────────────────────────────────────────────────────
 
-function transformScript(src, fc) {
+// ─── Bootstrap 4 CSS variables ───────────────────────────────────────────────
+// Bootstrap 4's :root variables are --bs-* in 5.3 (--primary → --bs-primary). A variable the project
+// defines itself (--primary: …, setProperty('--primary', …)) is its own and stays.
+const BS4_CSS_VARS = 'blue|indigo|purple|pink|red|orange|yellow|green|teal|cyan|white|gray|gray-dark|primary|secondary|success|info|warning|danger|light|dark|breakpoint-(?:xs|sm|md|lg|xl)|font-family-(?:sans-serif|monospace)';
+const bsCssVar = name => `--bs-${name.replace(/^font-family-/, 'font-')}`;
+const CSS_VAR_USE_RE = new RegExp(`(var\\(\\s*)--(${BS4_CSS_VARS})(?![\\w-])`, 'g');
+const CSS_VAR_EXACT_RE = new RegExp(`^--(${BS4_CSS_VARS})$`);
+
+// var(--primary) → var(--bs-primary). exact: a string that is just "--primary" (getPropertyValue).
+function mapCssVars(text, ctx, exact = false) {
+  const own = ctx.opts.projectCssProps ?? new Set();
+  const m = exact ? CSS_VAR_EXACT_RE.exec(text) : null;
+  if (m && !own.has(m[1])) {
+    ctx.change(`--${m[1]} → ${bsCssVar(m[1])}`);
+    return bsCssVar(m[1]);
+  }
+  return text.replace(CSS_VAR_USE_RE, (all, pre, name) => {
+    if (own.has(name)) return all;
+    ctx.change(`var(--${name}) → var(${bsCssVar(name)})`);
+    return pre + bsCssVar(name);
+  });
+}
+
+function findProjectCssProps(sources) {
+  const re = new RegExp(`(?<!var\\(\\s*)--(${BS4_CSS_VARS})['"\`]?\\s*[:,]`, 'g');
+  return new Set(sources.flatMap(({ original }) => [...original.matchAll(re)].map(m => m[1])));
+}
+
+// ─── Table fields ────────────────────────────────────────────────────────────
+
+// The open { and [ around each index in `at`, outermost first.
+function bracketParents(code, at) {
+  const want = [...at].sort((a, b) => a - b);
+  const out = new Map();
+  const stack = [];
+  let w = 0;
+  for (let i = 0; i < code.length && w < want.length; i++) {
+    while (w < want.length && want[w] <= i) out.set(want[w++], [...stack]);
+    const c = code[i];
+    if (c === '"' || c === "'") i = findQuoteEnd(code, i);
+    else if (c === '`') i = findTemplateEnd(code, i);
+    else if (c === '/' && code[i + 1] === '/') i = code.indexOf('\n', i) < 0 ? code.length : code.indexOf('\n', i);
+    else if (c === '/' && code[i + 1] === '*') i = code.indexOf('*/', i + 2) < 0 ? code.length : code.indexOf('*/', i + 2) + 1;
+    else if (c === '{' || c === '[') stack.push(i);
+    else if ((c === '}' || c === ']') && stack.length) stack.pop();
+  }
+  return out;
+}
+
+const fieldsArray = (code, open) => code[open] === '[' && /fields\b[^;\n{}]*?[:=]\s*$/i.test(code.slice(Math.max(0, open - 120), open));
+const FIELD_OPTS = /\b(?:sortable|formatter|thClass|tdClass|thStyle|thAttr|tdAttr|stickyColumn|isRowHeader|headerTitle|headerAbbr|sortDirection|sortByFormatted|filterByFormatted)\s*[:(]/;
+
+// The text of the table field object around an index, or null when it doesn't look like one: an
+// object with a key, in an array named …fields, or with table-only options (label too, when the SFC
+// has a <b-table>).
+function fieldObject(code, stack, fc) {
+  const open = stack?.at(-1);
+  if (open === undefined || code[open] !== '{') return null;
+  const obj = code.slice(open, findExprEnd(code, open + 1) + 1);
+  if (!/\bkey\s*:/.test(obj)) return null;
+  const parent = stack.at(-2);
+  return (parent !== undefined && fieldsArray(code, parent)) || FIELD_OPTS.test(obj) || (fc.hasTable && /\blabel\s*:/.test(obj)) ? obj : null;
+}
+
+const NESTED_KEY = String.raw`[A-Za-z_$][\w$]*(?:\.(?:[A-Za-z_$][\w$]*|\d+))+`;
+const accessorFor = (key, any) => {
+  const [first, ...rest] = key.split('.');
+  return `accessor: (item${any}) => item.${first}${rest.map(p => (/^\d+$/.test(p) ? `?.[${p}]` : `?.${p}`)).join('')}`;
+};
+
+// BootstrapVueNext reads a field's key as item[key] (a nested 'a.b' key shows nothing: it needs an
+// accessor) and calls formatter with one { value, key, item } object.
+function tableFields(src, fc, ts) {
+  const any = ts ? ': any' : '';
+  const hits = [
+    ...[...src.matchAll(new RegExp(String.raw`\bkey\s*:\s*(['"])(${NESTED_KEY})\1`, 'g'))].map(m => ({ m, kind: 'key' })),
+    ...[...src.matchAll(new RegExp(String.raw`(['"])(${NESTED_KEY})\1`, 'g'))].map(m => ({ m, kind: 'string' })),
+    ...[...src.matchAll(/\bformatter(?=\s*[:(])/g)].map(m => ({ m, kind: 'formatter' })),
+  ];
+  if (!hits.length) return src;
+  const parents = bracketParents(src, hits.map(h => h.m.index));
+  const edits = [];
+  for (const { m, kind } of hits) {
+    const stack = parents.get(m.index);
+    const end = m.index + m[0].length;
+    if (kind === 'string') {
+      // fields: ['name.first'] → fields: [{ key: 'name.first', accessor: … }]
+      const open = stack?.at(-1);
+      if (open === undefined || !fieldsArray(src, open) || !/[[,]\s*$/.test(src.slice(open, m.index))) continue;
+      edits.push([m.index, end, `{ key: ${m[0]}, ${accessorFor(m[2], any)} }`]);
+      fc.change('table field with a nested key + accessor');
+      continue;
+    }
+    const obj = fieldObject(src, stack, fc);
+    if (!obj) continue;
+    if (kind === 'key') {
+      if (/\baccessor\s*:/.test(obj)) continue;
+      edits.push([end, end, `, ${accessorFor(m[2], any)}`]);
+      fc.change('table field with a nested key + accessor');
+      continue;
+    }
+    const rest = src.slice(end);
+    let r;
+    if ((r = /^\s*:\s*(['"])([\w$]+)\1/.exec(rest))) {
+      edits.push([m.index, m.index, fc.flag('table', `Table field formatter '${r[2]}': BootstrapVueNext takes a function only; write formatter: ({ value, key, item }) => this.${r[2]}(value, key, item).`)]);
+      continue;
+    }
+    const params = (list, at, len) => {
+      const ps = list.split(',').map(s => s.trim()).filter(Boolean);
+      if (!ps.length || ps.length > 3 || ps.some(p => /[:=.{[]/.test(p))) return false;
+      const names = ps.map((p, i) => (p === ['value', 'key', 'item'][i] ? p : `${['value', 'key', 'item'][i]}: ${p}`));
+      edits.push([at, at + len, `({ ${names.join(', ')} }${any})`]);
+      return true;
+    };
+    let done = false;
+    if ((r = /^(\s*:\s*(?:async\s+)?(?:function\b\s*[\w$]*\s*)?|\s*)\(([^()]*)\)(?=\s*(?:=>|\{))/.exec(rest))) {
+      done = params(r[2], end + r[1].length, r[2].length + 2);
+    } else if ((r = /^(\s*:\s*(?:async\s+)?)([A-Za-z_$][\w$]*)(?=\s*=>)/.exec(rest))) {
+      done = params(r[2], end + r[1].length, r[2].length);
+    } else if ((r = /^(\s*:\s*)((?:this\.)?[A-Za-z_$][\w$]*)(?=\s*(?:[,}]|$))/m.exec(rest))) {
+      edits.push([end + r[1].length, end + r[0].length, `({ value, key, item }${any}) => ${r[2]}(value, key, item)`]);
+      done = true;
+    }
+    if (done) fc.change('table field formatter (value, key, item) → ({ value, key, item })');
+    else edits.push([m.index, m.index, fc.flag('table', 'Table field formatter: BootstrapVueNext calls it with one object, ({ value, key, item }), instead of (value, key, item); update it.')]);
+  }
+  for (const [start, stop, text] of edits.sort((a, b) => b[0] - a[0])) src = src.slice(0, start) + text + src.slice(stop);
+  return src;
+}
+
+// Names of functions declared in an SFC's scripts: <script setup> functions and Options API methods.
+const NOT_NAMES = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with']);
+function scriptFunctions(sfc) {
+  const names = new Set();
+  for (const [, , body] of sfc.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    for (const m of body.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/g)) names.add(m[1] ?? m[2]);
+    const mi = /\bmethods\s*:\s*\{/.exec(body);
+    if (!mi) continue;
+    const start = mi.index + mi[0].length;
+    const block = body.slice(start, findExprEnd(body, start));
+    for (const m of block.matchAll(/^[ \t]*(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?:\([^()]*\)\s*\{|:\s*(?:async\s*)?(?:function\b|\([^()]*\)\s*=>))/gm)) {
+      if (!NOT_NAMES.has(m[1])) names.add(m[1]);
+    }
+  }
+  return names;
+}
+
+function transformScript(src, fc, ts = false) {
   const { opts } = fc;
   src = src.replace(/(['"])bootstrap-vue\/dist\/bootstrap-vue(?:\.min)?\.css\1/g, (_, q) => {
     fc.change('bootstrap-vue.css → bootstrap-vue-next.css');
@@ -1856,6 +2170,9 @@ function transformScript(src, fc) {
     fc.change('[data-*] selector in a string → [data-bs-*]');
     return all.replace(`data-${name}`, `data-bs-${name}`);
   }));
+
+  src = mapStringLiterals(src, s => mapCssVars(s, fc, true));
+  src = tableFields(src, fc, ts);
 
   // Flags raised inside a value are placed in front of its key.
   const keyCtx = fc.scoped();
@@ -1981,6 +2298,14 @@ function deepSelectors(src, fc) {
 
 function transformStyle(src, fc, lang) {
   src = deepSelectors(src, fc);
+  src = mapCssVars(src, fc);
+  // Vue 3 transitions: .fade-enter / .fade-leave → .fade-enter-from / .fade-leave-from, where the
+  // stylesheet has that transition's -active or -to classes.
+  src = src.replace(/(?<![\w$@.\-\\])\.([A-Za-z_][\w-]*?)-(enter|leave)(?![\w-])/g, (all, name, phase, offset, whole) => {
+    if (!inSelector(whole, offset) || !new RegExp(`\\.${escapeRe(name)}-(?:enter|leave)-(?:active|to)(?![\\w-])`).test(whole)) return all;
+    fc.change('.x-enter / .x-leave → .x-enter-from / .x-leave-from (Vue 3 transitions)');
+    return `.${name}-${phase}-from`;
+  });
   // Tooltip and popover arrows: .tooltip .arrow → .tooltip .tooltip-arrow, also in nested Sass.
   // A bare .arrow outside a tooltip or popover is your own class and stays.
   src = src.replace(/(?<![\w$@.\-\\])\.arrow(?![\w-])/g, (all, offset, whole) => {
@@ -2121,9 +2446,19 @@ function cssVarUse(src, index, end) {
   return null;
 }
 
+const BV_SASS_VARS = 'b-avatar-badge-font-size-scale b-avatar-font-size-scale b-avatar-size b-avatar-size-lg b-avatar-size-sm b-custom-checkbox-indicator-border-radius-lg b-custom-checkbox-indicator-border-radius-sm b-custom-control-gutter-lg b-custom-control-gutter-sm b-custom-control-indicator-bg-size-lg b-custom-control-indicator-bg-size-sm b-custom-control-indicator-size-lg b-custom-control-indicator-size-sm b-custom-file-border-radius-lg b-custom-file-border-radius-sm b-custom-file-font-size-lg b-custom-file-font-size-sm b-custom-file-height-inner-lg b-custom-file-height-inner-sm b-custom-file-height-lg b-custom-file-height-sm b-custom-file-line-height-lg b-custom-file-line-height-sm b-custom-file-padding-x-lg b-custom-file-padding-x-sm b-custom-file-padding-y-lg b-custom-file-padding-y-sm b-custom-radio-indicator-border-radius-lg b-custom-radio-indicator-border-radius-sm b-custom-switch-indicator-border-radius-lg b-custom-switch-indicator-border-radius-sm b-custom-switch-indicator-size-lg b-custom-switch-indicator-size-sm b-custom-switch-width-lg b-custom-switch-width-sm b-icon-animation-cylon-duration b-icon-animation-cylon-vertical-duration b-icon-animation-fade-duration b-icon-animation-spin-duration b-icon-animation-spin-pulse-duration b-icon-animation-spin-reverse-duration b-icon-animation-spin-reverse-pulse-duration b-icon-animation-throb-duration b-icon-vertical-offset b-popover-bg-level b-popover-border-level b-popover-color-level b-sidebar-header-font-size b-sidebar-header-padding-x b-sidebar-header-padding-y b-sidebar-transition-duration b-sidebar-width b-sidebar-zindex b-skeleton-animate-wave-background b-skeleton-animate-wave-color b-skeleton-animation-duration b-skeleton-background-color b-skeleton-btn-width b-skeleton-loading-cursor b-skeleton-text-spacing b-table-busy-opacity b-table-sort-icon-bg-ascending b-table-sort-icon-bg-dark-ascending b-table-sort-icon-bg-dark-descending b-table-sort-icon-bg-dark-not-sorted b-table-sort-icon-bg-descending b-table-sort-icon-bg-height b-table-sort-icon-bg-not-sorted b-table-sort-icon-bg-width b-table-stacked-gap b-table-stacked-heading-width b-table-sticky-header-max-height b-toast-background-opacity b-toast-bg-level b-toast-border-level b-toast-color-level b-toaster-offset-bottom b-toaster-offset-left b-toaster-offset-right b-toaster-offset-top b-toaster-zindex b-tooltip-bg-level bv-enable-popover-variants bv-enable-table-stacked bv-enable-table-sticky bv-enable-tooltip-variants';
+const BV_SASS_VAR_RE = new RegExp(`\\$(${BV_SASS_VARS.split(' ').join('|')})(?![\\w-])`, 'g');
+
 function transformSass(src, fc, lang) {
   const own = fc.opts.projectMixins ?? new Set();
   const sass = lang === 'sass';
+  // BootstrapVue's own Sass settings ($b-*, $bv-*): BootstrapVueNext reads none of them.
+  src = src.replace(BV_SASS_VAR_RE, (all, name, offset, whole) => {
+    const assign = /^[ \t]*$/.test(whole.slice(whole.lastIndexOf('\n', offset - 1) + 1, offset)) && /^[ \t]*:(?!:)/.test(whole.slice(offset + all.length));
+    return fc.flag('scss', assign
+      ? `$${name}: a BootstrapVue setting that BootstrapVueNext doesn't read; delete it.`
+      : `$${name}: a BootstrapVue variable, undefined once bootstrap-vue's Sass is gone; use a value or a variable of your own.`) + all;
+  });
   // @include name, or +name in the indented syntax.
   const include = names => new RegExp(String.raw`(@include\s+${sass ? String.raw`|^[ \t]*\+` : ''})(${names.map(escapeRe).join('|')})(?![\w-])`, 'gm');
 
@@ -2334,6 +2669,8 @@ function bootstrapPartials(src, fc, sass) {
 
 function transformSfc(src, fc) {
   const pug = /<template\b[^>]*\blang\s*=\s*["']pug["']/i.test(src);
+  fc.functions = scriptFunctions(src);
+  fc.hasTable = /<(?:b-table|BTable)\b/.test(src);
   const tpl = s => (pug ? s : transformTemplate(s, fc));
   const block = /(<(script|style)\b([^>]*)>)([\s\S]*?)(<\/\2\s*>)/gi;
   let out = pug ? fc.flag('skipped', 'Pug template: not converted, migrate it by hand.') : '';
@@ -2346,7 +2683,7 @@ function transformSfc(src, fc) {
     if (kind.toLowerCase() === 'script') {
       const type = /\btype\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? '';
       if (/x-template/i.test(type)) next = tpl(body);
-      else if (!/\bsrc\s*=/i.test(attrs) && (!type || /javascript|module|babel|typescript/i.test(type))) next = transformScript(body, fc);
+      else if (!/\bsrc\s*=/i.test(attrs) && (!type || /javascript|module|babel|typescript/i.test(type))) next = transformScript(body, fc, /\blang\s*=\s*["']tsx?["']/i.test(attrs));
     } else {
       const lang = /\blang\s*=\s*["'](\w+)["']/i.exec(attrs)?.[1]?.toLowerCase() ?? 'css';
       if (['css', 'scss', 'sass'].includes(lang)) next = transformStyle(body, fc, lang);
@@ -2364,7 +2701,7 @@ const SFC_EXTS = new Set(['.vue', '.html', '.htm']);
 
 function transformFile(src, ext, fc) {
   if (SFC_EXTS.has(ext)) return transformSfc(src, fc);
-  if (SCRIPT_EXTS.has(ext)) return transformScript(src, fc);
+  if (SCRIPT_EXTS.has(ext)) return transformScript(src, fc, /^\.[mc]?tsx?$/.test(ext));
   return transformStyle(src, fc, ext.slice(1));
 }
 
@@ -2477,7 +2814,10 @@ function analyzePackage(dir, iconsUsed) {
   const add = ['bootstrap@^5.3', 'bootstrap-vue-next'];
   if (iconsUsed) add.push('bootstrap-icons');
   if (deps.nuxt) add.push('@bootstrap-vue-next/nuxt');
-  return { remove, add, vue: deps.vue };
+  // createBootstrap() registers no components; unplugin-vue-components imports them where used.
+  const bundler = deps.nuxt ? 'nuxt' : deps.vite ? 'vite' : deps['@vue/cli-service'] || deps.webpack ? 'webpack' : 'vite';
+  const addDev = bundler !== 'nuxt' && !deps['unplugin-vue-components'] ? ['unplugin-vue-components'] : [];
+  return { remove, add, addDev, bundler, vue: deps.vue };
 }
 
 function buildReport({ baseDir, opts, results, pkg, iconsUsed }) {
@@ -2497,13 +2837,21 @@ function buildReport({ baseDir, opts, results, pkg, iconsUsed }) {
   if (pkg) {
     if (pkg.remove.length) L.push('```bash', `npm uninstall ${pkg.remove.join(' ')}`, '```', '');
     L.push('```bash', `npm install ${pkg.add.join(' ')}`, '```', '');
+    if (pkg.addDev.length) L.push('```bash', `npm install -D ${pkg.addDev.join(' ')}`, '```', '');
     if (pkg.remove.includes('jquery')) L.push('Keep jquery if something other than Bootstrap 4 uses it.', '');
-    if (/^[\^~]?2\./.test(pkg.vue ?? '')) L.push('package.json still lists Vue 2: BootstrapVueNext needs Vue 3.', '');
+    if (pkg.remove.includes('portal-vue')) L.push("portal-vue is for Vue 2: if your own code uses <portal> / <portal-target>, replace them with Vue 3's <Teleport>.", '');
+    const v = /^\D*(\d+)\.(\d+)/.exec(pkg.vue ?? '');
+    if (v && (+v[1] < 3 || (+v[1] === 3 && +v[2] < 5))) L.push(`package.json lists Vue ${pkg.vue}: BootstrapVueNext 1.4 needs Vue ^3.5.13.`, '');
   }
   L.push('Register BootstrapVueNext (1.x) in the Vue 3 entry file:', '');
   L.push('```js', "import { createApp } from 'vue'", "import { createBootstrap } from 'bootstrap-vue-next'", "import 'bootstrap/dist/css/bootstrap.css'", "import 'bootstrap-vue-next/dist/bootstrap-vue-next.css'");
   if (iconsUsed) L.push("import 'bootstrap-icons/font/bootstrap-icons.css'");
   L.push("import App from './App.vue'", '', "createApp(App).use(createBootstrap()).mount('#app')", '```', '');
+  if (pkg?.bundler !== 'nuxt') {
+    L.push("Unlike Vue.use(BootstrapVue), createBootstrap() registers no components or directives: until they are registered, every `<b-*>` tag and `v-b-*` directive fails to resolve. Let unplugin-vue-components import them where they are used:", '');
+    L.push('```js', '// vite.config.js', "import Components from 'unplugin-vue-components/vite'", "import { BootstrapVueNextResolver } from 'bootstrap-vue-next/resolvers'", '', 'export default defineConfig({', '  plugins: [vue(), Components({ resolvers: [BootstrapVueNextResolver()] })],', '})', '```', '');
+    if (pkg?.bundler === 'webpack') L.push('With webpack (Vue CLI), add the same plugin from unplugin-vue-components/webpack to the webpack plugins. Its releases after 29.1 are ESM only, so a CommonJS vue.config.js needs 29.1 or earlier.', '');
+  }
   L.push('Then wrap App.vue\'s template in `<BApp>`. It renders the modals and toasts that useModal() and useToast() create, and replaces BootstrapVue\'s `<b-toaster>`:', '');
   L.push('```vue', '<template>', '  <BApp>', '    <!-- your app -->', '  </BApp>', '</template>', '```', '');
   L.push('### Optional: keep Bootstrap 4\'s spacing', '');
@@ -2621,6 +2969,7 @@ function main() {
   const sources = files.map(file => ({ file, original: fs.readFileSync(file, 'utf8') }));
   opts.projectMixins = findProjectMixins(sources);
   opts.projectVars = findProjectVars(sources);
+  opts.projectCssProps = findProjectCssProps(sources);
   const results = [];
   let iconsUsed = false;
   console.log(`bs5-migrate ${VERSION}: ${opts.write ? 'writing changes in' : 'dry run on'} ${baseDir}\n`);
@@ -2686,8 +3035,9 @@ function findProjectMixins(sources) {
 }
 
 // Migrates one file's text: { output, flags: [{ rule, msg, line, text }], changes: { label: count } }.
-function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [], projectVars = [] } = {}) {
-  const fc = new FileCtx(filename, { icons, projectMixins: new Set(projectMixins), projectVars: new Set(projectVars) });
+function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [], projectVars = [], projectCssProps = [] } = {}) {
+  const cssProps = new Set([...projectCssProps, ...findProjectCssProps([{ original: source }])]);
+  const fc = new FileCtx(filename, { icons, projectMixins: new Set(projectMixins), projectVars: new Set(projectVars), projectCssProps: cssProps });
   const { text, flags } = resolveSentinels(transformFile(source, path.extname(filename).toLowerCase(), fc), fc);
   return { output: text, flags, changes: Object.fromEntries(fc.changes) };
 }

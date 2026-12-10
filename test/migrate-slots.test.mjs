@@ -208,6 +208,7 @@ describe('BootstrapVue slots', () => {
   <BAlert><template #dismiss>x</template></BAlert>
   <b-toast><template slot="toast-title" slot-scope="t">{{ t.id }}</template></b-toast>
   <b-table><template v-slot:emptyfiltered>none</template></b-table>
+  <b-table-lite><div slot="row-details" slot-scope="{ item }">{{ item.a }}</div></b-table-lite>
   <MyDialog><template #modal-footer>kept</template></MyDialog>
   <b-card><template #dismiss>kept</template></b-card>
 </div>`);
@@ -221,10 +222,11 @@ describe('BootstrapVue slots', () => {
   <BAlert><template #close>x</template></BAlert>
   <b-toast><template v-slot:title="t">{{ t.id }}</template></b-toast>
   <b-table><template v-slot:empty-filtered>none</template></b-table>
+  <b-table-lite><template v-slot:row-expansion="{ item }"><div>{{ item.a }}</div></template></b-table-lite>
   <MyDialog><template #modal-footer>kept</template></MyDialog>
   <b-card><template #dismiss>kept</template></b-card>
 </div>`);
-    assert.strictEqual(fixes.length, 6);
+    assert.strictEqual(fixes.length, 7);
     assert.deepStrictEqual(compileErrors(output), []);
   });
 

@@ -49,7 +49,8 @@ const COMPONENT_SLOT_RENAMES = {
     'modal-cancel': 'cancel',
     'modal-backdrop': 'backdrop'
   },
-  'b-table': { emptyfiltered: 'empty-filtered' },
+  'b-table': { emptyfiltered: 'empty-filtered', 'row-details': 'row-expansion' },
+  'b-table-lite': { 'row-details': 'row-expansion' },
   'b-toast': { 'toast-title': 'title' }
 };
 

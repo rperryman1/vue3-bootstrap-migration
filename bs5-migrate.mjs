@@ -24,7 +24,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 // ─── Bootstrap 4 → 5 classes ─────────────────────────────────────────────────
 
@@ -37,6 +37,8 @@ const CLASS_EXACT = {
   'text-muted': { to: 'text-body-secondary' },
   'dropright': { to: 'dropend' },
   'dropleft': { to: 'dropstart' },
+  'carousel-item-left': { to: 'carousel-item-start' },
+  'carousel-item-right': { to: 'carousel-item-end' },
   'no-gutters': { to: 'g-0' },
   'form-group': { to: 'mb-3', keep: true },
   'form-row': { to: 'row g-2', keep: true },
@@ -152,6 +154,8 @@ function mapClassList(str, ctx) {
   const trail = str.slice(lead.length + core.length);
   const parts = core.split(/(\s+)/);
   const plan = parts.filter((_, i) => i % 2 === 0).map(tok => ({ tok, r: mapClassToken(tok) }));
+  // .collapse.width (a horizontal collapse) is .collapse-horizontal in Bootstrap 5.
+  if (plan.some(p => p.tok === 'collapse' || p.tok === 'collapsing')) plan.filter(p => p.tok === 'width').forEach(p => (p.r = { to: 'collapse-horizontal' }));
   if (!plan.some(p => p.r)) return str;
   // .sr-only.sr-only-focusable is .visually-hidden-focusable alone: Bootstrap 5's .visually-hidden
   // would keep the element hidden while it has focus.
@@ -243,6 +247,36 @@ const SASS_VAR_REMOVED = [
 // Maps Bootstrap 4 merged with its defaults (map-merge) and Bootstrap 5 replaces outright.
 const SASS_MERGED_MAPS = ['theme-colors', 'colors', 'grays', 'spacers', 'form-validation-states'];
 
+// Bootstrap 4 variables that are CSS variables (var(--bs-…)) in Bootstrap 5.3, by the Sass variable
+// with the same value ('' where there is none). Sass color functions and maths on them break.
+const SASS_CSS_VARS = {
+  'body-color': 'input-color input-plaintext-color dropdown-color dropdown-link-color popover-body-color modal-content-color list-group-color list-group-action-active-color kbd-bg',
+  'body-bg': 'table-bg input-bg nav-tabs-link-active-bg dropdown-bg pagination-bg card-bg tooltip-color popover-bg modal-content-bg list-group-bg thumbnail-bg kbd-color',
+  'body-emphasis-color': 'table-color nav-tabs-link-active-color tooltip-bg list-group-action-hover-color',
+  'body-secondary-color': 'table-caption-color input-placeholder-color nav-link-disabled-color pagination-disabled-color toast-header-color list-group-disabled-color list-group-action-color figure-caption-color breadcrumb-divider-color breadcrumb-active-color',
+  'body-secondary-bg': 'input-disabled-bg pagination-disabled-bg popover-header-bg progress-bg list-group-action-active-bg',
+  'body-tertiary-color': 'dropdown-link-disabled-color',
+  'body-tertiary-bg': 'input-group-addon-bg dropdown-link-hover-bg pagination-hover-bg list-group-hover-bg',
+  'border-width': 'hr-border-width table-border-width input-btn-border-width nav-tabs-border-width dropdown-border-width pagination-border-width card-border-width popover-border-width toast-border-width modal-content-border-width alert-border-width list-group-border-width thumbnail-border-width',
+  'border-color': 'table-border-color input-border-color nav-tabs-border-color pagination-border-color pagination-hover-border-color pagination-disabled-border-color modal-header-border-color list-group-border-color thumbnail-border-color',
+  'border-color-translucent': 'dropdown-border-color card-border-color popover-border-color popover-arrow-outer-color toast-border-color modal-content-border-color',
+  'border-radius': 'btn-border-radius input-border-radius nav-tabs-border-radius nav-pills-border-radius dropdown-border-radius card-border-radius tooltip-border-radius toast-border-radius badge-border-radius alert-border-radius progress-border-radius list-group-border-radius thumbnail-border-radius',
+  'border-radius-sm': 'btn-border-radius-sm input-border-radius-sm pagination-border-radius-sm',
+  'border-radius-lg': 'btn-border-radius-lg input-border-radius-lg pagination-border-radius-lg popover-border-radius modal-content-border-radius',
+  'box-shadow': 'dropdown-box-shadow popover-box-shadow toast-box-shadow modal-content-box-shadow-sm-up',
+  'box-shadow-sm': 'modal-content-box-shadow-xs thumbnail-box-shadow',
+  'box-shadow-inset': 'input-box-shadow progress-box-shadow',
+  'link-color': 'pagination-color',
+  'link-hover-color': 'pagination-hover-color',
+  'font-family-sans-serif': 'font-family-base',
+  '': 'table-active-bg table-hover-bg nav-tabs-link-hover-border-color nav-tabs-link-active-border-color navbar-light-color navbar-light-hover-color navbar-light-active-color navbar-light-disabled-color navbar-light-toggler-border-color card-cap-bg toast-background-color toast-header-background-color',
+};
+const CSS_VAR_SASS = new Map(Object.entries(SASS_CSS_VARS).flatMap(([sass, names]) => names.split(' ').map(n => [n, sass])));
+// Functions that need a real color or number. Others (calc, min, max, clamp, map-get…) pass var() through.
+const SASS_COLOR_FNS = /^(?:color\.[\w-]+|darken|lighten|saturate|desaturate|adjust-hue|complement|invert|grayscale|mix|rgba?|hsla?|fade-in|fade-out|opacify|transparentize|scale-color|adjust-color|change-color|red|green|blue|hue|saturation|lightness|alpha|opacity|tint-color|shade-color|shift-color|color-contrast|luminance|to-rgb)$/;
+const SASS_MATH_FNS = /^(?:math\.[\w-]+|divide|percentage|round|ceil|floor|abs|unit|unitless|comparable)$/;
+const CSS_MATH_FNS = /^(?:calc|clamp|min|max)$/;
+
 // Mixins Bootstrap 5 renamed, same arguments.
 const SASS_MIXIN_RENAMES = {
   'sr-only': 'visually-hidden',
@@ -298,11 +332,11 @@ const BS_PARTIALS_REMOVED = {
 const BS5_MIXIN_FILES = new Set(['alert', 'backdrop', 'banner', 'border-radius', 'box-shadow', 'breakpoints', 'buttons', 'caret', 'clearfix', 'color-mode', 'color-scheme', 'container', 'deprecate', 'forms', 'gradients', 'grid', 'image', 'list-group', 'lists', 'pagination', 'reset-text', 'resize', 'table-variants', 'text-truncate', 'transition', 'utilities', 'visually-hidden']);
 
 // ─── BootstrapVue → BootstrapVueNext ─────────────────────────────────────────
-// BootstrapVueNext is pre-1.0 and has renamed things between minor releases. These tables follow
-// its docs at the time of writing: check them against the version you install.
+// These tables follow BootstrapVueNext 1.4, checked against its type definitions and components.
+// Releases before 1.0 named some props differently.
 
-// BootstrapVue's v-model prop and event per component. BootstrapVueNext uses modelValue /
-// update:modelValue for all of them.
+// BootstrapVue's v-model prop and event per component, and BootstrapVueNext's model when it is not
+// modelValue / update:modelValue (b-tabs: modelValue is now the active tab's id, the index is "index").
 const BVN_MODEL = {
   'b-modal': ['visible', 'change'],
   'b-sidebar': ['visible', 'change'],
@@ -311,7 +345,8 @@ const BVN_MODEL = {
   'b-alert': ['show', 'input'],
   'b-tooltip': ['show'],
   'b-popover': ['show'],
-  'b-tabs': ['value', 'input'],
+  'b-tabs': ['value', 'input', 'index'],
+  'b-carousel': ['value', 'input'],
   'b-form-input': ['value', 'input'],
   'b-form-textarea': ['value', 'input'],
   'b-form-select': ['value', 'input'],
@@ -328,17 +363,48 @@ const BVN_MODEL = {
 };
 // On these the model event is only ever the v-model event, so it is always renamed. On form
 // controls @input is renamed only next to a hand-bound model prop (:value + @input).
-const MODEL_EVENT_ALWAYS = new Set(['b-modal', 'b-sidebar', 'b-toast', 'b-collapse', 'b-alert']);
+const MODEL_EVENT_ALWAYS = new Set(['b-modal', 'b-sidebar', 'b-toast', 'b-collapse', 'b-alert', 'b-tabs', 'b-carousel', 'b-pagination']);
 
 const BVN_PROP_RENAMES = {
   'b-modal': { 'hide-footer': 'no-footer', 'hide-header': 'no-header', 'hide-header-close': 'no-header-close', 'hide-backdrop': 'no-backdrop' },
-  'b-dropdown': { right: 'end', dropright: 'dropend', dropleft: 'dropstart' },
-  'b-nav-item-dropdown': { right: 'end', dropright: 'dropend', dropleft: 'dropstart' },
+  'b-pagination': { 'hide-goto-end-buttons': 'no-goto-end-buttons', 'hide-ellipsis': 'no-ellipsis' },
+  'b-form-group': { 'label-sr-only': 'label-visually-hidden' },
+  'b-nav-item': { 'link-classes': 'link-class' },
+  'b-tab': { 'title-link-attributes': 'title-link-attrs' },
+  'b-table': { 'selected-variant': 'selection-variant', 'sort-direction': 'initial-sort-direction', 'table-variant': 'variant' },
+  'b-table-lite': { 'table-variant': 'variant' },
+  'b-table-simple': { 'table-variant': 'variant' },
+  'b-form-rating': { stars: 'length' },
+  'b-card': { 'sub-title': 'subtitle', 'sub-title-tag': 'subtitle-tag', 'sub-title-text-variant': 'subtitle-text-variant' },
+  'b-carousel': { 'label-next': 'controls-next-text', 'label-prev': 'controls-prev-text', 'label-goto-slide': 'indicators-button-label' },
 };
 
+// BootstrapVue emitted change with the new value. BootstrapVueNext emits only update:modelValue, so a
+// @change handler would get the browser's change event instead (and never run on b-pagination).
+const CHANGE_TO_MODEL = { change: 'update:model-value' };
 const BVN_EVENT_RENAMES = {
   'b-form-input': { update: 'update:model-value' },
   'b-form-textarea': { update: 'update:model-value' },
+  'b-form-checkbox': CHANGE_TO_MODEL,
+  'b-form-checkbox-group': CHANGE_TO_MODEL,
+  'b-form-radio': CHANGE_TO_MODEL,
+  'b-form-radio-group': CHANGE_TO_MODEL,
+  'b-form-select': CHANGE_TO_MODEL,
+  'b-form-rating': CHANGE_TO_MODEL,
+  'b-pagination': CHANGE_TO_MODEL,
+  'b-carousel': { 'sliding-start': 'slide', 'sliding-end': 'slid' },
+};
+
+// Slots BootstrapVueNext renamed. migrate-slots.mjs renames these too, while converting Vue 2 slots.
+const BVN_SLOT_RENAMES = {
+  'b-modal': {
+    'modal-header-close': 'header-close', 'modal-header': 'header', 'modal-title': 'title', 'modal-footer': 'footer',
+    'modal-ok': 'ok', 'modal-cancel': 'cancel', 'modal-backdrop': 'backdrop',
+  },
+  'b-alert': { dismiss: 'close' },
+  'b-toast': { 'toast-title': 'title' },
+  'b-table': { emptyfiltered: 'empty-filtered', 'row-details': 'row-expansion' },
+  'b-table-lite': { 'row-details': 'row-expansion' },
 };
 
 const BVN_TAG_RENAMES = {
@@ -347,9 +413,14 @@ const BVN_TAG_RENAMES = {
   'b-skeleton': 'b-placeholder',
   'b-skeleton-table': 'b-placeholder-table',
   'b-skeleton-wrapper': 'b-placeholder-wrapper',
+  'b-card-sub-title': 'b-card-subtitle',
+  'b-button-close': 'b-close-button',
+  'b-img-lazy': 'b-img',
+  'b-card-img-lazy': 'b-card-img',
 };
 
-const NO_DATEPICKER = 'not in BootstrapVueNext: use <b-form-input type="date"> / type="time", or a date-picker library.';
+const NO_DATEPICKER = 'not in BootstrapVueNext: use <b-date-picker> (needs @internationalized/date; its v-model is a CalendarDate object, not a "YYYY-MM-DD" string, and its props differ), or <b-form-input type="date">.';
+const NO_TIMEPICKER = 'not in BootstrapVueNext: use <b-time-field> (needs @internationalized/date; its v-model is a Time object, not an "HH:mm:ss" string, and its props differ), or <b-form-input type="time">.';
 const NO_MEDIA = 'Bootstrap 5 dropped the media object: use d-flex with flex-shrink-0 / flex-grow-1 ms-3.';
 const BVN_NOT_PORTED = {
   'b-jumbotron': 'Bootstrap 5 dropped the jumbotron: use <div class="p-5 mb-4 bg-light rounded-3">.',
@@ -357,11 +428,12 @@ const BVN_NOT_PORTED = {
   'b-media-body': NO_MEDIA,
   'b-media-aside': NO_MEDIA,
   'b-embed': 'use <div class="ratio ratio-16x9"><iframe …></iframe></div>.',
-  'b-aspect': 'use <div class="ratio ratio-…"> (Bootstrap 5 ratio helper).',
   'b-calendar': NO_DATEPICKER,
   'b-form-datepicker': NO_DATEPICKER,
-  'b-form-timepicker': NO_DATEPICKER,
-  'b-time': NO_DATEPICKER,
+  'b-form-timepicker': NO_TIMEPICKER,
+  'b-time': NO_TIMEPICKER,
+  'b-pagination-nav': 'not in BootstrapVueNext: use <b-pagination> and change the route in @update:model-value, or render the router links yourself.',
+  'b-toaster': 'not in BootstrapVueNext: <BApp> places toasts; create them with useToast().create({ …, position: \'top-end\' }).',
   'b-iconstack': 'no equivalent: stack bootstrap-icons with CSS.',
   'b-skeleton-img': 'no direct equivalent: use <b-placeholder> or CSS.',
   'b-skeleton-icon': 'no direct equivalent: use <b-placeholder> or CSS.',
@@ -372,18 +444,21 @@ const LINK_TAGS = new Set(['router-link', 'b-link', 'b-button', 'b-nav-item', 'b
 const ICON_EXTRAS = new Set(['animation', 'rotate', 'flip-h', 'flip-v', 'scale', 'shift-h', 'shift-v', 'stacked', 'width', 'height']);
 
 // Script imports from 'bootstrap-vue'.
-const IMPORT_RENAMES = { BSidebar: 'BOffcanvas', BFormRow: 'BRow', BSkeleton: 'BPlaceholder', BSkeletonTable: 'BPlaceholderTable', BSkeletonWrapper: 'BPlaceholderWrapper' };
+const IMPORT_RENAMES = {
+  BSidebar: 'BOffcanvas', BFormRow: 'BRow', BSkeleton: 'BPlaceholder', BSkeletonTable: 'BPlaceholderTable', BSkeletonWrapper: 'BPlaceholderWrapper',
+  BCardSubTitle: 'BCardSubtitle', BButtonClose: 'BCloseButton', BImgLazy: 'BImg', BCardImgLazy: 'BCardImg',
+};
 const IMPORT_PLUGIN = /^(BootstrapVue|BootstrapVueIcons|IconsPlugin|\w+Plugin)$/;
 const IMPORT_ICON = /^BIcon(?!stack$)\w*$/;
 const IMPORT_ADDON = /^BInputGroup(Prepend|Append)$/;
-const IMPORT_NOT_PORTED = /^(BJumbotron|BMedia\w*|BEmbed|BAspect|BCalendar|BFormDatepicker|BFormTimepicker|BTime|BIconstack|BSkeletonImg|BSkeletonIcon|BInputGroupAddon|VBVisible|VBHover)$/;
+const IMPORT_NOT_PORTED = /^(BJumbotron|BMedia\w*|BEmbed|BCalendar|BFormDatepicker|BFormTimepicker|BTime|BIconstack|BSkeletonImg|BSkeletonIcon|BInputGroupAddon|BPaginationNav|BToaster|VBVisible|VBHover)$/;
 
 // Usages that need hand work, checked in scripts and in template expressions.
 const CODE_FLAGS = [
   [/\bnew Vue\(/g, 'plugin-setup', 'Vue 3 entry: createApp(App).use(createBootstrap()).mount(…) replaces new Vue(…); see the setup snippet.'],
-  [/\$bvModal\.msgBox(?:Ok|Confirm)\b/g, 'programmatic', '$bvModal.msgBox*: use the useModal() composable (useModalController in older releases).'],
+  [/\$bvModal\.msgBox(?:Ok|Confirm)\b/g, 'programmatic', '$bvModal.msgBox*: use await useModal().create({ body, title, okOnly }).show(), with <BApp> around the app.'],
   [/\$bvModal\.(?:show|hide)\b/g, 'programmatic', '$bvModal.show/hide(id): call show()/hide() on a template ref, or bind v-model on the <b-modal>.'],
-  [/\$bvToast\b/g, 'programmatic', '$bvToast: use the useToast() composable (useToastController in older releases).'],
+  [/\$bvToast\b/g, 'programmatic', '$bvToast: use useToast().create({ body, title, variant }), with <BApp> around the app.'],
   [/\$root\.\$(?:emit|on|once|off)\(\s*['"`]bv::/g, 'programmatic', 'bv:: root events are gone (Vue 3 has no event bus): use template refs, v-model or the BootstrapVueNext composables.'],
   [/\.\$(?:on|off|once)\((?!\s*['"`]bv::)/g, 'vue3', 'Vue 3 removed $on/$off/$once: use emits/props, or a small emitter such as mitt.'],
   [/\$listeners\b/g, 'vue3', '$listeners was merged into $attrs in Vue 3.'],
@@ -709,8 +784,50 @@ function transformTemplate(src, fc) {
   src = renameClosingTags(src, fc.opts);
   src = src.replace(TAG_RE, (all, name, attrSrc, trail, self, offset, whole) =>
     processTag(all, name, attrSrc, trail, self === '/', fc, () => openElements(whole, offset), { src: whole, end: offset + all.length }));
+  src = tableSlotData(src, fc);
   return src.replace(/\{\{([\s\S]*?)\}\}/g, (all, expr) =>
     (hasFilter(expr) ? fc.flag('vue3', 'Vue 3 removed filters ({{ value | filter }}): call a method instead.') : '') + all);
+}
+
+// <b-table> slot data, renamed with row details → row expansion. A destructured name keeps its
+// local name ({ toggleDetails } → { toggleExpansion: toggleDetails }); row.toggleDetails is renamed
+// inside the slot.
+const TABLE_SLOT_DATA = { toggleDetails: 'toggleExpansion', detailsShowing: 'expansionShowing' };
+function tableSlotData(src, fc) {
+  if (!/\b(toggleDetails|detailsShowing)\b/.test(src)) return src;
+  const re = new RegExp(TAG_RE.source, 'g');
+  let m;
+  while ((m = re.exec(src))) {
+    const [all, name, attrSrc, trail, self] = m;
+    if (name !== 'template' || self) continue;
+    const parent = toKebab(openElements(src, m.index).at(-1) ?? '');
+    if (parent !== 'b-table' && parent !== 'b-table-lite') continue;
+    const attrs = parseAttrs(attrSrc);
+    const slot = attrs.find(a => /^(#|v-slot)/.test(a.name) && a.value !== undefined);
+    if (!slot) continue;
+    const scope = slot.value.trim();
+    const end = m.index + all.length;
+    if (scope.startsWith('{')) {
+      const value = slot.value.replace(/\b(toggleDetails|detailsShowing)\b(\s*:)?/g, (_, key, colon) =>
+        (colon ? TABLE_SLOT_DATA[key] + colon : `${TABLE_SLOT_DATA[key]}: ${key}`));
+      if (value === slot.value) continue;
+      Object.assign(slot, { value, dirty: true });
+      const tag = `<${name}${attrs.map(serializeAttr).join('')}${trail}>`;
+      src = src.slice(0, m.index) + tag + src.slice(end);
+      re.lastIndex = m.index + tag.length;
+    } else if (/^[A-Za-z_$][\w$]*$/.test(scope)) {
+      const close = findElementEnd(src, end, 'template');
+      if (!close) continue;
+      const inner = src.slice(end, close.start);
+      const renamed = inner.replace(new RegExp(`(?<![\\w$.])(${escapeRe(scope)}\\s*\\.\\s*)(toggleDetails|detailsShowing)\\b`, 'g'), (_, obj, key) => obj + TABLE_SLOT_DATA[key]);
+      if (renamed === inner) continue;
+      src = src.slice(0, end) + renamed + src.slice(close.start);
+    } else {
+      continue;
+    }
+    fc.change('<b-table> slot data toggleDetails / detailsShowing → toggleExpansion / expansionShowing');
+  }
+  return src;
 }
 
 // <b-input-group-prepend> / -append: Bootstrap 5 input groups take their addons as direct children.
@@ -925,13 +1042,15 @@ function genericRules(t, ctx) {
   }
   if (t.name === 'template') {
     convertTemplateSlot(t, ctx);
-    // BModal's slots lost their modal- prefix. Other components keep their slot names.
+    // Slots BootstrapVueNext renamed.
     for (const a of t.live) {
-      const m = /^(#|v-slot:)modal-(header-close|header|title|footer|ok|cancel)$/.exec(a.name);
-      if (!m || toKebab(t.ancestors().at(-1) ?? '') !== 'b-modal') continue;
-      a.name = m[1] + m[2];
+      const m = /^(#|v-slot:)([\w-]+)$/.exec(a.name);
+      const parent = m ? toKebab(t.ancestors().at(-1) ?? '') : '';
+      const table = BVN_SLOT_RENAMES[parent];
+      if (!table || !Object.hasOwn(table, m[2])) continue;
+      a.name = m[1] + table[m[2]];
       a.dirty = true;
-      ctx.change('<b-modal> slot modal-* → *');
+      ctx.change(`<${parent}> slot ${m[2]} → ${table[m[2]]}`);
     }
   }
   // Bootstrap's own JavaScript API (data-toggle etc.) on plain elements is data-bs-* in Bootstrap 5.
@@ -984,6 +1103,10 @@ function componentRules(t, kebab, ctx) {
   for (const [from, to] of Object.entries(BVN_PROP_RENAMES[kebab] ?? {})) renameProp(t, from, to, kebab, ctx);
   for (const [from, to] of Object.entries(BVN_EVENT_RENAMES[kebab] ?? {})) {
     for (const a of t.byEvent(from)) {
+      if (t.live.some(x => attrInfo(x.name).kind === 'on' && toKebab(attrInfo(x.name).event) === to)) {
+        ctx.flag('verify-props', `<${t.name}> @${from}: BootstrapVueNext emits @${to} instead, which this element already listens to; merge the two handlers.`);
+        continue;
+      }
       renameEvent(a, to);
       ctx.change(`<${kebab}> @${from} → @${to}`);
     }
@@ -1011,15 +1134,43 @@ function componentRules(t, kebab, ctx) {
     case 'b-img-lazy':
       propToClass(t, 'left', 'float-start', kebab, ctx);
       propToClass(t, 'right', 'float-end', kebab, ctx);
-      if (kebab === 'b-img-lazy') ctx.flag('verify-props', `<${t.name}>: check your BootstrapVueNext version has it; otherwise use <b-img loading="lazy">.`);
+      propToClass(t, 'center', 'd-block mx-auto', kebab, ctx);
+      if (kebab === 'b-img-lazy') lazyImage(t, kebab, ctx);
+      break;
+    case 'b-card-img':
+    case 'b-card-img-lazy':
+      sidesToPlacement(t, '', 'placement', kebab, ctx);
+      if (kebab === 'b-card-img-lazy') lazyImage(t, kebab, ctx);
+      break;
+    case 'b-card':
+      sidesToPlacement(t, 'img-', 'img-placement', kebab, ctx);
       break;
     case 'b-form-input':
     case 'b-form-textarea':
       inputModifiers(t, kebab, ctx);
+      if (t.byEvent('change').length) {
+        ctx.flag('verify-props', `<${t.name}> @change: BootstrapVueNext passes the browser's change event, not the value; use $event.target.value, or v-model.lazy with @update:model-value.`);
+      }
       break;
     case 'b-sidebar':
       sidebarPlacement(t, ctx);
-      ctx.flag('verify-props', '<b-sidebar> is now <b-offcanvas>: check width, shadow, backdrop, bg-variant, sidebar-class and the default slot.');
+      sidebarBackdrop(t, ctx);
+      ctx.flag('verify-props', '<b-sidebar> is now <b-offcanvas>: check width, shadow, bg-variant, sidebar-class and the default slot.');
+      break;
+    case 'b-dropdown':
+    case 'b-nav-item-dropdown':
+      dropdownPlacement(t, kebab, ctx);
+      break;
+    case 'b-navbar':
+      navbarType(t, ctx);
+      break;
+    case 'b-toast':
+      toastRules(t, ctx);
+      break;
+    case 'b-carousel':
+      if (t.byEvent('slide').length || t.byEvent('slid').length) {
+        ctx.flag('verify-props', `<${t.name}> @slide / @slid (were @sliding-start / @sliding-end): the handler now gets a BvCarouselEvent; the slide index is its .to.`);
+      }
       break;
     case 'b-skeleton':
     case 'b-skeleton-table':
@@ -1029,11 +1180,6 @@ function componentRules(t, kebab, ctx) {
     case 'b-table':
     case 'b-table-lite':
       tableFlags(t, ctx);
-      break;
-    case 'b-tabs':
-      if (t.live.some(a => /^v-model(\.|$)|model-value$/.test(a.name))) {
-        ctx.flag('verify-props', '<b-tabs> v-model: BootstrapVueNext binds the active tab differently (tab id vs. index, v-model:index); check yours.');
-      }
       break;
     case 'b-alert':
       for (const ev of ['dismissed', 'dismiss-count-down']) {
@@ -1051,7 +1197,7 @@ function componentRules(t, kebab, ctx) {
       if (t.has('inline')) ctx.flag('bs5-css', '<b-form inline>: Bootstrap 5 removed inline forms; use the grid or flex utilities.');
       break;
     case 'b-form-file':
-      ctx.flag('verify-props', '<b-form-file>: browse-text, drop-placeholder and file-name-formatter changed; check its props.');
+      ctx.flag('verify-props', '<b-form-file>: BootstrapVueNext rebuilt this for Bootstrap 5, which has no custom file input; check how it looks and its placeholder, browse-text and file-name-formatter.');
       break;
     case 'b-card-group':
       if (t.has('deck') || t.has('columns')) ctx.flag('bs5-css', '<b-card-group deck/columns>: Bootstrap 5 removed card decks and columns; use the grid (row-cols-*).');
@@ -1063,26 +1209,35 @@ function componentRules(t, kebab, ctx) {
 }
 
 function convertModel(t, kebab, ctx) {
-  const [prop, event] = BVN_MODEL[kebab];
+  const [prop, event, model = 'model-value'] = BVN_MODEL[kebab];
+  const vModel = model === 'model-value' ? 'v-model' : `v-model:${model}`;
   let manual = false;
   for (const a of t.byProp(prop)) {
     const info = attrInfo(a.name);
     if (info.kind === 'static') {
-      if (a.value === undefined) Object.assign(a, { name: ':model-value', value: 'true' });
-      else a.name = 'model-value';
+      if (a.value === undefined) Object.assign(a, { name: `:${model}`, value: 'true' });
+      else a.name = model;
     } else if (info.mods.includes('sync')) {
-      a.name = 'v-model';
+      a.name = vModel;
     } else {
-      a.name = bindPrefix(a.name) + 'model-value';
+      a.name = bindPrefix(a.name) + model;
       manual = true;
     }
     a.dirty = true;
-    ctx.change(`<${kebab}> ${prop} → model-value`);
+    ctx.change(`<${kebab}> ${prop} → ${model}`);
+  }
+  // In Vue 3 v-model binds modelValue: where the model is another prop, v-model names it.
+  if (model !== 'model-value') {
+    for (const a of t.live.filter(x => /^v-model(\.|$)/.test(x.name))) {
+      a.name = a.name.replace(/^v-model/, vModel);
+      a.dirty = true;
+      ctx.change(`<${kebab}> v-model → ${vModel}`);
+    }
   }
   if (event && (manual || MODEL_EVENT_ALWAYS.has(kebab))) {
     for (const a of t.byEvent(event)) {
-      renameEvent(a, 'update:model-value');
-      ctx.change(`<${kebab}> @${event} → @update:model-value`);
+      renameEvent(a, `update:${model}`);
+      ctx.change(`<${kebab}> @${event} → @update:${model}`);
     }
   }
 }
@@ -1138,6 +1293,90 @@ function sidebarPlacement(t, ctx) {
     }
     ctx.change('<b-sidebar> right → placement="end"');
   }
+}
+
+// A boolean prop set to true in the template: bare, "", "true" or its own name.
+const isStaticTrue = a => attrInfo(a.name).kind === 'static' && (a.value === undefined || a.value === '' || a.value === 'true' || toKebab(a.value) === attrInfo(a.name).prop);
+
+// BootstrapVue's sidebar had no backdrop unless asked for, and never stopped the page scrolling.
+// BootstrapVueNext's offcanvas has a backdrop and locks scrolling by default.
+function sidebarBackdrop(t, ctx) {
+  const backdrop = t.byProp('backdrop');
+  for (const a of backdrop) {
+    if (attrInfo(a.name).kind === 'static') t.remove(a);
+    else Object.assign(a, { name: `${bindPrefix(a.name)}no-backdrop`, value: `!(${a.value})`, dirty: true });
+  }
+  if (!backdrop.length && !t.has('no-backdrop')) t.add('no-backdrop');
+  if (!t.has('body-scrolling')) t.add('body-scrolling');
+  ctx.change('<b-sidebar> → <b-offcanvas body-scrolling>, plus no-backdrop unless it had backdrop');
+}
+
+// BootstrapVue's dropdown direction props → BootstrapVueNext's placement (a Floating UI placement).
+const DROPDOWN_DIRECTIONS = ['dropup', 'dropright', 'dropleft', 'right'];
+function dropdownPlacement(t, kebab, ctx) {
+  const attrs = DROPDOWN_DIRECTIONS.flatMap(p => t.byProp(p));
+  if (!attrs.length) return;
+  const on = p => attrs.some(a => attrInfo(a.name).prop === p);
+  const side = on('dropup') ? 'top' : on('dropright') ? 'right' : on('dropleft') ? 'left' : 'bottom';
+  const placement = `${side}-${on('right') && (side === 'top' || side === 'bottom') ? 'end' : 'start'}`;
+  if (t.has('placement') || !attrs.every(isStaticTrue)) {
+    ctx.flag('verify-props', `<${t.name}> ${attrs.map(a => a.name).join(' ')}: BootstrapVueNext has no direction props; bind placement instead ("${placement}" when these are true, "bottom-start" by default).`);
+    return;
+  }
+  attrs.forEach(a => t.remove(a));
+  t.add('placement', placement);
+  ctx.change(`<${kebab}> right / dropup / dropright / dropleft → placement`);
+}
+
+// <b-navbar type="dark"> added .navbar-dark; BootstrapVueNext's navbar has no type prop.
+function navbarType(t, ctx) {
+  for (const a of t.byProp('type')) {
+    if (attrInfo(a.name).kind === 'static' && (a.value === 'dark' || a.value === 'light')) {
+      t.remove(a);
+      if (a.value === 'dark') t.addClass('navbar-dark');
+      ctx.change(a.value === 'dark' ? '<b-navbar type="dark"> → class="navbar-dark"' : '<b-navbar type="light"> removed (navbars are light by default)');
+    } else {
+      ctx.flag('verify-props', `<${t.name}> ${a.name}: BootstrapVueNext's navbar has no type prop; bind :class="{ 'navbar-dark': … }" instead.`);
+    }
+  }
+}
+
+// BootstrapVue hid a toast after auto-hide-delay (5 s) unless no-auto-hide. BootstrapVueNext keeps it
+// open while its model is true, and counts down only when the model is a number of milliseconds.
+function toastRules(t, ctx) {
+  const noAutoHide = t.byProp('no-auto-hide');
+  noAutoHide.filter(isStaticTrue).forEach(a => {
+    t.remove(a);
+    ctx.change('<b-toast> no-auto-hide removed (BootstrapVueNext toasts stay open by default)');
+  });
+  if (!noAutoHide.some(isStaticTrue)) {
+    ctx.flag('verify-props', `<${t.name}>: BootstrapVue hid toasts after auto-hide-delay (default 5000 ms); BootstrapVueNext keeps one open while its v-model is true. Set the v-model to a number of milliseconds to keep auto-hiding${t.has('auto-hide-delay') ? ', and remove auto-hide-delay' : ''}.`);
+  }
+  for (const p of ['toaster', 'append-toast']) {
+    for (const a of t.byProp(p)) ctx.flag('verify-props', `<${t.name}> ${a.name}: gone; <BApp> places toasts (useToast().create({ position: 'top-end' })).`);
+  }
+}
+
+// <b-img-lazy> / <b-card-img-lazy> → <b-img lazy> / <b-card-img lazy>, which use loading="lazy".
+function lazyImage(t, kebab, ctx) {
+  t.add('lazy');
+  ctx.change(`<${kebab}> → lazy prop`);
+  const gone = ['blank-src', 'blank-width', 'blank-height', 'offset', 'show'].flatMap(p => t.byProp(p));
+  if (gone.length) ctx.flag('verify-props', `<${t.newName}> ${gone.map(a => a.name).join(' ')}: gone; lazy images now use the browser's loading="lazy".`);
+}
+
+// Image position booleans (img-left on <b-card>, left on <b-card-img>) → one placement prop.
+const IMG_SIDES = { top: 'top', bottom: 'bottom', left: 'start', start: 'start', right: 'end', end: 'end' };
+function sidesToPlacement(t, prefix, target, kebab, ctx) {
+  const attrs = Object.keys(IMG_SIDES).flatMap(side => t.byProp(prefix + side));
+  if (!attrs.length) return;
+  if (attrs.length > 1 || t.has(target) || !isStaticTrue(attrs[0])) {
+    ctx.flag('verify-props', `<${t.name}> ${attrs.map(a => a.name).join(' ')}: BootstrapVueNext uses ${target}="top | bottom | start | end" instead.`);
+    return;
+  }
+  const side = IMG_SIDES[attrInfo(attrs[0].name).prop.slice(prefix.length)];
+  Object.assign(attrs[0], { name: target, value: side, eq: '=', dirty: true });
+  ctx.change(`<${kebab}> ${prefix}top / bottom / left / right → ${target}`);
 }
 
 function tableFlags(t, ctx) {
@@ -1267,6 +1506,8 @@ function transformScript(src, fc) {
       }
     }
     fc.change("import from 'bootstrap-vue' → 'bootstrap-vue-next'");
+    // BImgLazy → BImg can meet an existing BImg; a name imported twice is a syntax error.
+    kept.splice(0, kept.length, ...new Set(kept));
     if (!kept.length) return flags.join('');
     const multiline = specs.includes('\n');
     const indent = multiline ? (/\n([ \t]*)\S/.exec(specs)?.[1] ?? '  ') : '';
@@ -1387,6 +1628,12 @@ function transformStyle(src, fc, lang) {
     fc.change('[x-placement] → [data-popper-placement] (Popper 2)');
     return '[data-popper-placement';
   });
+  // .collapse.width (a horizontal collapse) → .collapse.collapse-horizontal.
+  src = src.replace(/(\.(?:collapse|collapsing))\.width(?![\w-])|\.width(?=\.(?:collapse|collapsing)(?![\w-]))/g, (all, pre, offset, whole) => {
+    if (!inSelector(whole, offset)) return all;
+    fc.change('selector .collapse.width → .collapse.collapse-horizontal');
+    return `${pre ?? ''}.collapse-horizontal`;
+  });
   src = src.replace(/(?<![\w-])select\.form-control(-sm|-lg)?(?![\w-])/g, (_, size = '') => {
     fc.change('selector select.form-control → select.form-select');
     return `select.form-select${size}`;
@@ -1434,6 +1681,70 @@ function callArgs(src, open) {
     }
   }
   return args.filter(a => a.trim());
+}
+
+// Range of the call whose ( is at src[open]: its ) and its raw top-level arguments.
+function callRange(src, open) {
+  const args = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') {
+      if (--depth === 0) {
+        args.push(src.slice(start, i));
+        return { close: i, args: args.length === 1 && !args[0].trim() ? [] : args };
+      }
+    } else if (c === ',' && depth === 1) {
+      args.push(src.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return null;
+}
+
+// Rewrites the arguments of each call matched by re (ending in its "("): fn(match, args) returns the
+// new argument list, or null to leave the call alone.
+function rewriteCalls(src, re, fn) {
+  for (const m of [...src.matchAll(re)].reverse()) {
+    const open = m.index + m[0].length - 1;
+    const range = callRange(src, open);
+    if (!range) continue;
+    const args = fn(m, range.args);
+    if (args) src = src.slice(0, open + 1) + args.join(',') + src.slice(range.close);
+  }
+  return src;
+}
+
+// Names of the functions whose calls enclose src[index], innermost first, within one statement.
+function enclosingCalls(src, index) {
+  const names = [];
+  let depth = 0;
+  for (let i = index - 1; i >= 0; i--) {
+    const c = src[i];
+    if (c === ';' || c === '{' || c === '}') break;
+    if (c === ')') depth++;
+    else if (c === '(') {
+      if (depth) depth--;
+      else names.push(/([\w.-]*)$/.exec(src.slice(Math.max(0, i - 40), i))[1]);
+    }
+  }
+  return names;
+}
+
+// How a Bootstrap 5.3 CSS-variable value is used at src[index, end): 'color' (in a color function),
+// 'math' (in maths or a math function), or null when var() passes through fine.
+function cssVarUse(src, index, end) {
+  const calls = enclosingCalls(src, index);
+  if (calls.some(n => CSS_MATH_FNS.test(n))) return null;
+  if (calls.some(n => SASS_COLOR_FNS.test(n))) return 'color';
+  if (calls.some(n => SASS_MATH_FNS.test(n))) return 'math';
+  const before = src.slice(Math.max(0, index - 3), index);
+  const after = src.slice(end, end + 3);
+  if (/[*/%+]\s*$/.test(before) || /(^|[\s(,:])-\s*$/.test(before)) return 'math';
+  if (/^\s*([*/%+]|-\s)/.test(after)) return 'math';
+  return null;
 }
 
 function transformSass(src, fc, lang) {
@@ -1521,6 +1832,45 @@ function transformSass(src, fc, lang) {
     const args = callArgs(whole, offset + m.length - 1);
     if (own.has('button-variant') || args.length < 3 || /^\s*\$[\w-]+\s*:/.test(args[2])) return m;
     return fc.flag('scss', 'button-variant(): Bootstrap 5 added $color as the third parameter, before $hover-background, so positional arguments shift; name them ($hover-background: …).') + m;
+  });
+
+  // button-size() and pagination-size() lost their $line-height parameter, the 4th of 5.
+  src = rewriteCalls(src, /@include\s+(button-size|pagination-size)\s*\(/g, (m, args) => {
+    if (own.has(m[1])) return null;
+    const named = args.findIndex(a => /^\s*\$line-height\s*:/.test(a));
+    const drop = named >= 0 ? named : args.length === 5 && !args.some(a => /^\s*\$[\w-]+\s*:/.test(a)) ? 3 : -1;
+    if (drop < 0) return null;
+    fc.change(`${m[1]}(): $line-height argument dropped (Bootstrap 5 removed it)`);
+    return args.filter((_, i) => i !== drop).map((a, i) => (i ? a : a.replace(/^\s+/, '')));
+  });
+  // make-col-ready() takes no gutter: columns get their padding from the row's --bs-gutter-x.
+  src = rewriteCalls(src, /@include\s+make-col-ready\s*\(/g, (m, args) => {
+    if (own.has('make-col-ready') || !args.length) return null;
+    fc.change('make-col-ready($gutter) → make-col-ready() (Bootstrap 5 takes the gutter from the row)');
+    if (args.every(a => /^\s*(\$gutter\s*:\s*)?\$grid-gutter-width\s*$/.test(a))) return [];
+    return [fc.flag('scss', `make-col-ready(${args.join(',').trim()}): the argument was dropped; Bootstrap 5 columns take their gutter from the row, so set it there (make-row($gutter), or a .g-* class).`)];
+  });
+  // font-size() and rfs() lost $important: rfs's second parameter is now the property to set.
+  src = rewriteCalls(src, /@include\s+(font-size|rfs)\s*\(/g, (m, args) => {
+    if (own.has(m[1]) || args.length < 2 || !/^\s*(\$important\s*:\s*)?(true|false)\s*$/.test(args[1])) return null;
+    if (/false/.test(args[1])) {
+      fc.change(`${m[1]}($size, false) → ${m[1]}($size)`);
+      return [args[0]];
+    }
+    const mark = fc.flag('scss', `${m[1]}($size, true): Bootstrap 5 dropped the $important argument (rfs() now takes the property to set there); remove it and get the !important another way.`);
+    return [mark + args[0], ...args.slice(1)];
+  });
+
+  // Variables that are CSS variables in Bootstrap 5.3: color functions and maths on them break.
+  const assigned = new Set([...(fc.opts.projectVars ?? []), ...[...src.matchAll(/^[ \t]*\$([\w-]+)[ \t]*:(?!:)/gm)].map(m => m[1])]);
+  src = src.replace(/(?<![\w$])\$([\w-]+)(?![\w-])(?!\s*:(?!:))/g, (all, name, offset, whole) => {
+    if (!CSS_VAR_SASS.has(name) || assigned.has(name)) return all;
+    const use = cssVarUse(whole, offset, offset + all.length);
+    if (!use) return all;
+    const sassVar = CSS_VAR_SASS.get(name);
+    const fix = sassVar ? `use $${sassVar}, which holds the same value${use === 'math' ? ', or calc()' : ''}` : `use a Sass ${use === 'color' ? 'color' : 'value'} of your own${use === 'math' ? ', or calc()' : ''}`;
+    const what = use === 'color' ? 'Sass color functions on it fail to compile' : 'Sass maths on it fails to compile or gives invalid CSS';
+    return fc.flag('scss', `$${name} is a CSS var() in Bootstrap 5.3, so ${what}: ${fix}.`) + all;
   });
 
   // Variables.
@@ -1721,7 +2071,7 @@ function lineDiff(a, b) {
 
 const RULES = [
   ['plugin-setup', 'Setup and imports', 'Entry file, plugin registration, imports and config that still mention BootstrapVue.'],
-  ['programmatic', '$bvModal, $bvToast and bv:: events', 'These are composables in BootstrapVueNext (useModal / useToast; useModalController / useToastController in older releases). They need an orchestrator mounted once in App.vue; which component that is depends on your version.'],
+  ['programmatic', '$bvModal, $bvToast and bv:: events', 'These are the useModal() / useToast() composables in BootstrapVueNext. They need <BApp> around App.vue\'s template (see the setup snippet).'],
   ['not-ported', 'Not in BootstrapVueNext', 'No equivalent component. Rebuild with plain markup and utilities, or another library. These imports were left in place so the build points at them.'],
   ['table', 'BTable', 'Sorting, selection and provider APIs changed.'],
   ['verify-props', 'Props and events to check', 'Renamed or reworked in BootstrapVueNext: compare with the component docs for your version.'],
@@ -1774,10 +2124,12 @@ function buildReport({ baseDir, opts, results, pkg, iconsUsed }) {
     if (pkg.remove.includes('jquery')) L.push('Keep jquery if something other than Bootstrap 4 uses it.', '');
     if (/^[\^~]?2\./.test(pkg.vue ?? '')) L.push('package.json still lists Vue 2: BootstrapVueNext needs Vue 3.', '');
   }
-  L.push('Register BootstrapVueNext in the Vue 3 entry file (newer releases also offer a `<BApp>` root component; check the docs for your version):', '');
+  L.push('Register BootstrapVueNext (1.x) in the Vue 3 entry file:', '');
   L.push('```js', "import { createApp } from 'vue'", "import { createBootstrap } from 'bootstrap-vue-next'", "import 'bootstrap/dist/css/bootstrap.css'", "import 'bootstrap-vue-next/dist/bootstrap-vue-next.css'");
   if (iconsUsed) L.push("import 'bootstrap-icons/font/bootstrap-icons.css'");
   L.push("import App from './App.vue'", '', "createApp(App).use(createBootstrap()).mount('#app')", '```', '');
+  L.push('Then wrap App.vue\'s template in `<BApp>`. It renders the modals and toasts that useModal() and useToast() create, and replaces BootstrapVue\'s `<b-toaster>`:', '');
+  L.push('```vue', '<template>', '  <BApp>', '    <!-- your app -->', '  </BApp>', '</template>', '```', '');
   L.push('### Optional: keep Bootstrap 4\'s spacing', '');
   L.push('Bootstrap 5 changed some defaults that no class rename can bring back. If you build Bootstrap from Sass, these settings restore the Bootstrap 4 values. Set them before importing Bootstrap:', '');
   L.push('```scss',
@@ -1892,6 +2244,7 @@ function main() {
   const files = isFile ? [root] : [...walk(root, opts.ignore, skip)];
   const sources = files.map(file => ({ file, original: fs.readFileSync(file, 'utf8') }));
   opts.projectMixins = findProjectMixins(sources);
+  opts.projectVars = findProjectVars(sources);
   const results = [];
   let iconsUsed = false;
   console.log(`bs5-migrate ${VERSION}: ${opts.write ? 'writing changes in' : 'dry run on'} ${baseDir}\n`);
@@ -1935,6 +2288,16 @@ function main() {
 }
 
 // Mixins the project defines itself: calls to them are never renamed, converted or flagged.
+// Sass variables the project assigns itself: its own values are real colors and numbers.
+function findProjectVars(sources) {
+  const names = new Set();
+  for (const { file, original } of sources) {
+    if (!['.scss', '.sass', '.vue'].includes(path.extname(file).toLowerCase())) continue;
+    for (const m of original.matchAll(/^[ \t]*\$([\w-]+)[ \t]*:(?!:)/gm)) names.add(m[1]);
+  }
+  return names;
+}
+
 function findProjectMixins(sources) {
   const names = new Set();
   for (const { file, original } of sources) {
@@ -1947,8 +2310,8 @@ function findProjectMixins(sources) {
 }
 
 // Migrates one file's text: { output, flags: [{ rule, msg, line, text }], changes: { label: count } }.
-function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [] } = {}) {
-  const fc = new FileCtx(filename, { icons, projectMixins: new Set(projectMixins) });
+function migrateSource(source, { filename = 'x.vue', icons = 'font', projectMixins = [], projectVars = [] } = {}) {
+  const fc = new FileCtx(filename, { icons, projectMixins: new Set(projectMixins), projectVars: new Set(projectVars) });
   const { text, flags } = resolveSentinels(transformFile(source, path.extname(filename).toLowerCase(), fc), fc);
   return { output: text, flags, changes: Object.fromEntries(fc.changes) };
 }

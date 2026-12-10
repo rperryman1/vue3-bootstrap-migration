@@ -281,3 +281,175 @@ describe('.vue files', () => {
 `);
   });
 });
+
+// Output of one template element, without the <template> wrapper.
+const tpl = source => migrate(`<template>${source}</template>`).output.replace(/^<template>|<\/template>$/g, '');
+const tplFlags = source => messages(`<template>${source}</template>`);
+
+describe('BootstrapVueNext 1.4 props and models', () => {
+  test('dropdown direction props become placement', () => {
+    assert.strictEqual(tpl('<b-dropdown right text="A"></b-dropdown>'), '<b-dropdown text="A" placement="bottom-end"></b-dropdown>');
+    assert.strictEqual(tpl('<b-dropdown dropup right></b-dropdown>'), '<b-dropdown placement="top-end"></b-dropdown>');
+    assert.strictEqual(tpl('<b-dropdown dropright></b-dropdown>'), '<b-dropdown placement="right-start"></b-dropdown>');
+    assert.strictEqual(tpl('<BNavItemDropdown dropleft></BNavItemDropdown>'), '<BNavItemDropdown placement="left-start"></BNavItemDropdown>');
+    assert.strictEqual(tpl('<b-dropdown :right="r"></b-dropdown>'), '<b-dropdown :right="r"></b-dropdown>');
+    assert.match(tplFlags('<b-dropdown :right="r"></b-dropdown>')[0], /bind placement instead \("bottom-end"/);
+  });
+
+  test('b-tabs binds the tab index, which BootstrapVueNext calls index', () => {
+    assert.strictEqual(tpl('<b-tabs v-model="i"></b-tabs>'), '<b-tabs v-model:index="i"></b-tabs>');
+    assert.strictEqual(tpl('<b-tabs :value="i" @input="i = $event"></b-tabs>'), '<b-tabs :index="i" @update:index="i = $event"></b-tabs>');
+    assert.strictEqual(tpl('<b-tabs :value.sync="i"></b-tabs>'), '<b-tabs v-model:index="i"></b-tabs>');
+  });
+
+  test('@change becomes @update:model-value where BootstrapVueNext no longer emits change', () => {
+    assert.strictEqual(tpl('<b-form-checkbox v-model="c" @change="on"></b-form-checkbox>'), '<b-form-checkbox v-model="c" @update:model-value="on"></b-form-checkbox>');
+    assert.strictEqual(tpl('<b-pagination v-model="p" @change="go"></b-pagination>'), '<b-pagination v-model="p" @update:model-value="go"></b-pagination>');
+    assert.strictEqual(tpl('<b-form-select v-model="c" @change="a" @update:model-value="b"></b-form-select>'), '<b-form-select v-model="c" @change="a" @update:model-value="b"></b-form-select>', 'never two listeners for one event');
+    assert.match(tplFlags('<b-form-select v-model="c" @change="a" @update:model-value="b"></b-form-select>')[0], /merge the two handlers/);
+    assert.strictEqual(tpl('<b-form-input v-model="c" @change="on"></b-form-input>'), '<b-form-input v-model="c" @change="on"></b-form-input>');
+    assert.match(tplFlags('<b-form-input v-model="c" @change="on"></b-form-input>')[0], /browser's change event/);
+  });
+
+  test('renamed props', () => {
+    assert.strictEqual(tpl('<b-pagination hide-goto-end-buttons hide-ellipsis></b-pagination>'), '<b-pagination no-goto-end-buttons no-ellipsis></b-pagination>');
+    assert.strictEqual(tpl('<b-form-group label-sr-only></b-form-group>'), '<b-form-group label-visually-hidden></b-form-group>');
+    assert.strictEqual(tpl('<b-nav-item link-classes="a"></b-nav-item>'), '<b-nav-item link-class="a"></b-nav-item>');
+    assert.strictEqual(tpl('<b-tab :title-link-attributes="x"></b-tab>'), '<b-tab :title-link-attrs="x"></b-tab>');
+    assert.strictEqual(tpl('<b-table selected-variant="info" sort-direction="desc" table-variant="dark"></b-table>'), '<b-table selection-variant="info" initial-sort-direction="desc" variant="dark"></b-table>');
+    assert.strictEqual(tpl('<b-form-rating stars="10"></b-form-rating>'), '<b-form-rating length="10"></b-form-rating>');
+    assert.strictEqual(tpl('<b-card sub-title="s" sub-title-tag="h6"></b-card>'), '<b-card subtitle="s" subtitle-tag="h6"></b-card>');
+    assert.strictEqual(tpl('<b-carousel v-model="s" label-next="N" @sliding-end="done"></b-carousel>'), '<b-carousel v-model="s" controls-next-text="N" @slid="done"></b-carousel>');
+    assert.match(tplFlags('<b-carousel @sliding-end="done"></b-carousel>')[0], /BvCarouselEvent/);
+  });
+
+  test('image positions become placement', () => {
+    assert.strictEqual(tpl('<b-card img-left img-src="a"></b-card>'), '<b-card img-placement="start" img-src="a"></b-card>');
+    assert.strictEqual(tpl('<b-card-img src="a" bottom></b-card-img>'), '<b-card-img src="a" placement="bottom"></b-card-img>');
+    assert.strictEqual(tpl('<b-img src="a" center></b-img>'), '<b-img src="a" class="d-block mx-auto"></b-img>');
+    assert.strictEqual(tpl('<b-card img-left img-bottom></b-card>'), '<b-card img-left img-bottom></b-card>');
+    assert.match(tplFlags('<b-card img-left img-bottom></b-card>')[0], /img-placement="top \| bottom \| start \| end"/);
+  });
+
+  test('navbar type, sidebar backdrop and toast auto-hide', () => {
+    assert.strictEqual(tpl('<b-navbar type="dark" variant="dark"></b-navbar>'), '<b-navbar variant="dark" class="navbar-dark"></b-navbar>');
+    assert.strictEqual(tpl('<b-navbar type="light"></b-navbar>'), '<b-navbar></b-navbar>');
+    assert.strictEqual(tpl('<b-sidebar id="s" right></b-sidebar>'), '<b-offcanvas id="s" placement="end" no-backdrop body-scrolling></b-offcanvas>');
+    assert.strictEqual(tpl('<b-sidebar backdrop></b-sidebar>'), '<b-offcanvas body-scrolling></b-offcanvas>');
+    assert.strictEqual(tpl('<b-sidebar :backdrop="dim"></b-sidebar>'), '<b-offcanvas :no-backdrop="!(dim)" body-scrolling></b-offcanvas>');
+    assert.strictEqual(tpl('<b-toast v-model="t" no-auto-hide></b-toast>'), '<b-toast v-model="t"></b-toast>');
+    assert.deepStrictEqual(tplFlags('<b-toast v-model="t" no-auto-hide></b-toast>'), []);
+    const flags = tplFlags('<b-toast v-model="t" auto-hide-delay="3000" toaster="b-toaster-top-right"></b-toast>');
+    assert.match(flags[0], /v-model to a number of milliseconds to keep auto-hiding, and remove auto-hide-delay/);
+    assert.match(flags[1], /toaster: gone; <BApp> places toasts/);
+  });
+});
+
+describe('BootstrapVueNext 1.4 components and slots', () => {
+  test('renamed components, in templates and imports', () => {
+    assert.strictEqual(tpl('<b-card-sub-title>s</b-card-sub-title>'), '<b-card-subtitle>s</b-card-subtitle>');
+    assert.strictEqual(tpl('<BButtonClose @click="x"></BButtonClose>'), '<BCloseButton @click="x"></BCloseButton>');
+    assert.strictEqual(tpl('<b-img-lazy src="a"></b-img-lazy>'), '<b-img src="a" lazy></b-img>');
+    assert.strictEqual(tpl('<b-card-img-lazy src="a" top />'), '<b-card-img src="a" placement="top" lazy />');
+    assert.match(tplFlags('<b-img-lazy src="a" offset="300"></b-img-lazy>')[0], /offset: gone/);
+    const { output } = migrate("import { BImg, BImgLazy, BCardSubTitle, BButtonClose } from 'bootstrap-vue'\n", 'x.js');
+    assert.strictEqual(output, "import { BImg, BCardSubtitle, BCloseButton } from 'bootstrap-vue-next'\n");
+  });
+
+  test('components that exist again, and ones that do not', () => {
+    assert.deepStrictEqual(tplFlags('<b-aspect aspect="16:9"></b-aspect>'), []);
+    assert.match(tplFlags('<b-form-datepicker v-model="d"></b-form-datepicker>')[0], /<b-date-picker>.*CalendarDate/);
+    assert.match(tplFlags('<b-form-timepicker v-model="d"></b-form-timepicker>')[0], /<b-time-field>/);
+    assert.match(tplFlags('<b-pagination-nav></b-pagination-nav>')[0], /not in BootstrapVueNext/);
+    assert.match(tplFlags('<b-toaster name="t"></b-toaster>')[0], /<BApp> places toasts/);
+    assert.match(messages("import { BAspect, BToaster } from 'bootstrap-vue'\n", 'x.js')[0], /^BToaster does not exist/);
+  });
+
+  test('renamed slots, on the component that renamed them', () => {
+    assert.strictEqual(tpl('<b-modal><template #modal-backdrop>x</template></b-modal>'), '<b-modal><template #backdrop>x</template></b-modal>');
+    assert.strictEqual(tpl('<b-alert><template #dismiss>x</template></b-alert>'), '<b-alert><template #close>x</template></b-alert>');
+    assert.strictEqual(tpl('<b-toast><template v-slot:toast-title>x</template></b-toast>'), '<b-toast><template v-slot:title>x</template></b-toast>');
+    assert.strictEqual(tpl('<b-table><template #emptyfiltered>x</template></b-table>'), '<b-table><template #empty-filtered>x</template></b-table>');
+    assert.strictEqual(tpl('<b-card><template #dismiss>x</template></b-card>'), '<b-card><template #dismiss>x</template></b-card>');
+  });
+
+  test('table row details are row expansion, slot data included', () => {
+    const output = tpl(`<b-table :items="i">
+  <template #row-details="{ item, toggleDetails }"><b @click="toggleDetails">{{ item.a }}</b></template>
+  <template #cell(a)="row"><b @click="row.toggleDetails()">{{ row.detailsShowing }}</b></template>
+  <template #cell(b)="{ toggleDetails: td, detailsShowing }"><b @click="td">{{ detailsShowing }}</b></template>
+</b-table>`);
+    assert.strictEqual(output, `<b-table :items="i">
+  <template #row-expansion="{ item, toggleExpansion: toggleDetails }"><b @click="toggleDetails">{{ item.a }}</b></template>
+  <template #cell(a)="row"><b @click="row.toggleExpansion()">{{ row.expansionShowing }}</b></template>
+  <template #cell(b)="{ toggleExpansion: td, expansionShowing: detailsShowing }"><b @click="td">{{ detailsShowing }}</b></template>
+</b-table>`);
+    assert.deepStrictEqual(compileErrors(output), []);
+    assert.strictEqual(tpl('<my-table><template #cell(a)="row">{{ row.toggleDetails }}</template></my-table>'), '<my-table><template #cell(a)="row">{{ row.toggleDetails }}</template></my-table>');
+  });
+
+  test('the converted components compile', () => {
+    const output = tpl(`<div>
+  <b-navbar type="dark"><b-nav-item-dropdown right text="M"><b-dropdown-item>a</b-dropdown-item></b-nav-item-dropdown></b-navbar>
+  <b-tabs v-model="i"><b-tab title="A">a</b-tab></b-tabs>
+  <b-sidebar id="s" right>s</b-sidebar>
+  <b-card img-right img-src="a" sub-title="s"><b-card-img-lazy src="b" bottom /></b-card>
+  <b-form-checkbox v-model="c" @change="on">c</b-form-checkbox>
+</div>`);
+    assert.deepStrictEqual(compileErrors(output), []);
+  });
+});
+
+describe('Bootstrap 5 classes with no 1:1 name', () => {
+  test('.collapse.width is .collapse-horizontal, in markup and selectors', () => {
+    assert.strictEqual(html('<div class="collapse width" id="c"></div>'), '<div class="collapse collapse-horizontal" id="c"></div>');
+    assert.strictEqual(html('<div class="width"></div>'), '<div class="width"></div>');
+    assert.strictEqual(scss('.collapsing.width { a: b; } .width.collapse { a: b; } .width { a: b; }'), '.collapsing.collapse-horizontal { a: b; } .collapse-horizontal.collapse { a: b; } .width { a: b; }');
+  });
+
+  test('carousel item directions', () => {
+    assert.strictEqual(scss('.carousel-item-left.active, .carousel-item-right { a: b; }'), '.carousel-item-start.active, .carousel-item-end { a: b; }');
+  });
+});
+
+describe('Sass on variables that are CSS variables in 5.3', () => {
+  test('color functions and maths are flagged with the Sass variable to use', () => {
+    const flags = messages('.a { color: darken($dropdown-bg, 5%); margin: $card-border-width * 2; padding: -$input-border-radius; }', 'x.scss');
+    assert.strictEqual(flags.length, 3);
+    assert.match(flags[0], /^\$dropdown-bg is a CSS var\(\) in Bootstrap 5\.3, so Sass color functions on it fail to compile: use \$body-bg/);
+    assert.match(flags[1], /^\$card-border-width .* maths .*: use \$border-width, which holds the same value, or calc\(\)/);
+    assert.match(flags[2], /^\$input-border-radius .*: use \$border-radius/);
+    assert.match(messages('.a { background: rgba($card-cap-bg, .5); }', 'x.scss')[0], /use a Sass color of your own/);
+  });
+
+  test('plain use, calc() and interpolation are fine', () => {
+    assert.deepStrictEqual(messages('.a { border: $card-border-width solid $card-border-color; width: calc(100% - $card-border-width); height: calc(1rem + #{$input-border-radius}); }', 'x.scss'), []);
+  });
+
+  test('variables the project sets itself are real values', () => {
+    assert.deepStrictEqual(messages('$dropdown-bg: #fff;\n.a { color: darken($dropdown-bg, 5%); }', 'x.scss'), []);
+    const { flags } = migrateSource('.a { color: darken($dropdown-bg, 5%); }', { filename: 'x.scss', projectVars: ['dropdown-bg'] });
+    assert.deepStrictEqual(flags, []);
+  });
+});
+
+describe('Sass mixin arguments Bootstrap 5 dropped', () => {
+  test('button-size() and pagination-size() lose $line-height', () => {
+    assert.strictEqual(scss('.a { @include button-size($y, $x, $fs, $lh, $r); }'), '.a { @include button-size($y, $x, $fs, $r); }');
+    assert.strictEqual(scss('.a { @include pagination-size(1rem, 2rem, $fs, $line-height: 1.5, $border-radius: 0); }'), '.a { @include pagination-size(1rem, 2rem, $fs, $border-radius: 0); }');
+    assert.strictEqual(scss('.a { @include button-size($y, $x, $fs, $r); }'), '.a { @include button-size($y, $x, $fs, $r); }');
+  });
+
+  test('make-col-ready() takes no gutter', () => {
+    assert.strictEqual(scss('.a { @include make-col-ready($grid-gutter-width); }'), '.a { @include make-col-ready(); }');
+    assert.deepStrictEqual(messages('.a { @include make-col-ready($grid-gutter-width); }', 'x.scss'), []);
+    assert.strictEqual(scss('.a { @include make-col-ready(10px); }'), '.a { @include make-col-ready(); }');
+    assert.match(messages('.a { @include make-col-ready(10px); }', 'x.scss')[0], /^make-col-ready\(10px\): the argument was dropped/);
+  });
+
+  test('font-size() and rfs() lose $important', () => {
+    assert.strictEqual(scss('.a { @include font-size(2rem, false); @include rfs(2rem, padding); }'), '.a { @include font-size(2rem); @include rfs(2rem, padding); }');
+    assert.strictEqual(scss('.a { @include rfs(2rem, true); }'), '.a { @include rfs(2rem, true); }');
+    assert.match(messages('.a { @include rfs(2rem, true); }', 'x.scss')[0], /dropped the \$important argument/);
+  });
+});

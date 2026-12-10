@@ -81,7 +81,6 @@ On the same sample, `bs5-migrate.mjs` on its own currently differs from `migrate
 | Two elements with `slot="header"` | Two `<template #header>`, which Vue 3 rejects | Merged into one template |
 | `<div slot-scope="x">` with no `slot` attribute | Left unchanged, not reported | Converted |
 | `v-for` with `:slot="name"` | Left unchanged, reported | Converted, with the loop moved to the template |
-| `modal-backdrop`, `dismiss`, `toast-title`, `emptyfiltered` slots | Left unchanged | Renamed |
 | `$scopedSlots` | Reported | Converted |
 | `$slots.x.length`, `$slots.x` passed as a value | Not reported | Reported |
 
@@ -107,12 +106,17 @@ Besides the renamed and removed classes (`ml-*` → `ms-*`, `float-left` → `fl
 | CSS `.tooltip .arrow`, `.popover .arrow` (also nested) | `.tooltip-arrow`, `.popover-arrow` | A bare `.arrow` is your own class and stays |
 | CSS `[x-placement^=top]` | `[data-popper-placement^=top]` | Popper 2 |
 | CSS `a.text-right`, `.btn.close` | `a.text-end`, `.btn.btn-close` | Classes inside compound selectors are renamed too |
+| `collapse width`, CSS `.collapsing.width` | `collapse collapse-horizontal` | Horizontal collapses |
+| `carousel-item-left` / `-right` | `carousel-item-start` / `-end` | |
 | `$yiq-text-dark`, `$label-margin-bottom`, `$enable-responsive-font-sizes` and 8 more | `$color-contrast-dark`, `$form-label-margin-bottom`, `$enable-rfs`, … | Renamed variables |
 | `@include hover`, `hover-focus`, `plain-hover-focus`, `hover-focus-active` | `&:hover`, `&:hover, &:focus`, … | Removed mixins. A mixin your project defines with the same name is left alone |
 | `@include sr-only`, `border-left-radius`, `caret(right)`, `responsive-font-size` | `visually-hidden`, `border-start-radius`, `caret(end)`, `font-size` | Renamed mixins |
 | `media-breakpoint-only(xl)` | `media-breakpoint-up(xl)` | `xl` has an upper bound now |
 | `breakpoint-max(md)` | `breakpoint-max(lg)` | Same shift as `media-breakpoint-down()` |
 | `@import` of `variables` followed by `mixins` | `+ variables-dark` and `maps` in between | Partial builds need both since 5.2 / 5.3 |
+| `button-size()` / `pagination-size()` with 5 arguments | The 4th (`$line-height`) dropped | Bootstrap 5 removed it, so 5 arguments fail to compile |
+| `make-col-ready($grid-gutter-width)` | `make-col-ready()` | It takes no arguments now: columns get their gutter from the row |
+| `font-size($size, false)` | `font-size($size)` | `$important` was removed |
 
 **Reported for review:**
 
@@ -122,8 +126,35 @@ Besides the renamed and removed classes (`ml-*` → `ms-*`, `float-left` → `fl
 - Every other Bootstrap 4 variable and mixin that Bootstrap 5.3 doesn't have, with a hint, plus the deprecated `alert-variant()` and `list-group-item-variant()`, and `$text-muted`.
 - `$theme-colors`, `$colors`, `$grays`, `$spacers` and `$form-validation-states` overrides, which Bootstrap 5 no longer merges with its defaults, and a `$grid-breakpoints` without `xxl`.
 - `button-variant()` with three or more positional arguments, and imports of partials Bootstrap 5 removed (`custom-forms`, `input-group`, `mixins/hover`, `utilities/spacing`, …).
+- Color functions and maths on the 117 Bootstrap 4 variables that are CSS `var()`s in 5.3 (`darken($dropdown-bg, 5%)`, `$card-border-width * 2`, `-$input-border-radius`), with the Sass variable that holds the same value (`$body-bg`, `$border-width`, …). These fail to compile or give invalid CSS. `calc()` and plain use are fine, and variables your project sets itself are skipped.
+- `make-col-ready()` with a custom gutter (the argument is dropped; set the gutter on the row), and `font-size()` / `rfs()` with `$important: true`.
 
 The report also lists optional Sass settings that bring back Bootstrap 4's gutters, link underlines, navbar and breadcrumb padding, and badge size, which no class rename can restore. `.navbar-dark`, `.dropdown-menu-dark`, `.btn-close-white` and `.carousel-dark` are left alone: they still work in 5.3, and `data-bs-theme="dark"` would also darken what's inside them. `migrate-sass.mjs` handles the Dart Sass deprecations separately.
+
+### BootstrapVueNext 1.4
+
+The component rules follow BootstrapVueNext 1.4, checked against its type definitions. Releases before 1.0 named some props differently.
+
+**Fixed automatically:**
+
+| BootstrapVue | BootstrapVueNext | Why |
+|---|---|---|
+| `<b-dropdown right>`, `dropup`, `dropright`, `dropleft` (also `<b-nav-item-dropdown>`) | `placement="bottom-end"`, `top-start`, `right-start`, `left-start` | Direction props are gone |
+| `<b-tabs v-model="i">`, `:value` / `@input` | `v-model:index`, `:index` / `@update:index` | `v-model` is now the active tab's id |
+| `<b-carousel>` `value` / `@input` | `model-value` / `@update:model-value` | |
+| `@change` on `<b-form-checkbox>`, `-radio`, their groups, `<b-form-select>`, `<b-form-rating>`, `<b-pagination>` | `@update:model-value` | `change` is no longer emitted, so the handler got the browser's event (or never ran) |
+| `<b-navbar type="dark">` | `class="navbar-dark"` | No `type` prop: the text went dark on a dark background |
+| `<b-sidebar>` | `<b-offcanvas body-scrolling>`, plus `no-backdrop` unless it had `backdrop` | The offcanvas has a backdrop and locks scrolling by default |
+| `<b-toast no-auto-hide>` | `no-auto-hide` removed | Toasts stay open by default |
+| `<b-card img-left>`, `<b-card-img bottom>`, `<b-img center>` | `img-placement="start"`, `placement="bottom"`, `class="d-block mx-auto"` | |
+| `<b-img-lazy>`, `<b-card-img-lazy>`, `<b-card-sub-title>`, `<b-button-close>` | `<b-img lazy>`, `<b-card-img lazy>`, `<b-card-subtitle>`, `<b-close-button>` | Also in imports |
+| `hide-goto-end-buttons`, `hide-ellipsis` (`<b-pagination>`), `label-sr-only` (`<b-form-group>`), `link-classes` (`<b-nav-item>`), `title-link-attributes` (`<b-tab>`), `stars` (`<b-form-rating>`), `sub-title` (`<b-card>`) | `no-goto-end-buttons`, `no-ellipsis`, `label-visually-hidden`, `link-class`, `title-link-attrs`, `length`, `subtitle` | Renamed props |
+| `<b-table>` `selected-variant`, `sort-direction`, `table-variant` | `selection-variant`, `initial-sort-direction`, `variant` | |
+| `<b-carousel>` `label-next`, `label-prev`, `label-goto-slide`, `@sliding-start`, `@sliding-end` | `controls-next-text`, `controls-prev-text`, `indicators-button-label`, `@slide`, `@slid` | |
+| Slots `#modal-*`, `#dismiss`, `#toast-title`, `#emptyfiltered`, `#row-details` | `#*`, `#close`, `#title`, `#empty-filtered`, `#row-expansion` | On the components that renamed them |
+| `<b-table>` slot data `toggleDetails`, `detailsShowing` | `toggleExpansion`, `expansionShowing` | `{ toggleDetails }` becomes `{ toggleExpansion: toggleDetails }`, so the slot's code is unchanged |
+
+**Reported for review:** bound direction props on dropdowns, `@change` on `<b-form-input>` (it now gets the browser's event), `<b-toast>` auto-hiding (set the `v-model` to a number of milliseconds), `toaster`, `<b-carousel>` handlers (they now get a `BvCarouselEvent`), and `<b-pagination-nav>` and `<b-toaster>`, which BootstrapVueNext doesn't have. `<b-form-datepicker>`, `<b-calendar>` and `<b-form-timepicker>` are reported with their replacements, `<b-date-picker>` and `<b-time-field>`, whose values are `@internationalized/date` objects rather than strings. The report's setup snippet wraps App.vue in `<BApp>`, which `useModal()` and `useToast()` need.
 
 ## migrate-slots.mjs
 
@@ -149,7 +180,7 @@ node migrate-slots.mjs --write ../my-app/src
 | Several elements with `slot="name"` (Vue 2 combined them) | Merged into one `<template v-slot:name>`, in their original order |
 | `this.$scopedSlots` | `this.$slots` |
 | `<b-modal>` slots | `modal-title` → `title`, `modal-header` → `header`, `modal-header-close` → `header-close`, `modal-footer` → `footer`, `modal-ok` → `ok`, `modal-cancel` → `cancel`, `modal-backdrop` → `backdrop` |
-| `<b-alert>` / `<b-toast>` / `<b-table>` slots | `dismiss` → `close`, `toast-title` → `title`, `emptyfiltered` → `empty-filtered` |
+| `<b-alert>` / `<b-toast>` / `<b-table>` slots | `dismiss` → `close`, `toast-title` → `title`, `emptyfiltered` → `empty-filtered`, `row-details` → `row-expansion` (also on `<b-table-lite>`) |
 
 `v-if` / `v-else` on a slot element without a scope moves to the `<template v-slot>`, so the slot doesn't exist when the condition is false. With `slot-scope` it stays on the element, because it may read the slot data. `v-for` moves to the template when the slot name is dynamic, because the name may read the loop variable.
 
